@@ -119,13 +119,13 @@ jobs:
 
       - name: 生成安装版与免安装版
         shell: pwsh
-        run: npx electron-builder --win nsis portable --prepackaged dist/win-unpacked -c.directories.output=dist-final
+        run: npx electron-builder --win nsis portable --prepackaged dist/win-unpacked --publish never
 
       - name: 收集安装包并压缩
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release | Out-Null
-          Copy-Item "dist-final\*.exe" release\
+          Copy-Item "dist\*.exe" release\
 
           $sevenZip = @(
             (Get-Command 7z -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source),
