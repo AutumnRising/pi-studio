@@ -15,8 +15,8 @@ Windows x64 的安装包与免安装版发布在 [Releases](https://github.com/A
 
 | 文件 | 说明 |
 | --- | --- |
-| `Pi Studio-Setup-*.exe` | 安装版：可选安装目录，创建桌面与开始菜单快捷方式，自带卸载程序 |
-| `Pi Studio-Portable-*.exe` | 免安装版：单文件，双击即用，不写注册表 |
+| `Pi-Studio-Setup-*.exe` | 安装版：可选安装目录，创建桌面与开始菜单快捷方式，自带卸载程序 |
+| `Pi-Studio-Portable-*.exe` | 免安装版：单文件，双击即用，不写注册表 |
 | `pi-remote-*.apk` | 手机端 App：装好后扫码配对，在外网遥控电脑上的会话 |
 
 ## 功能
@@ -200,8 +200,8 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 
 | 产物 | 说明 |
 | --- | --- |
-| `dist/Pi Studio-Setup-0.1.0.exe` | NSIS 安装器：可选安装目录、桌面与开始菜单快捷方式、自带卸载程序 |
-| `dist/Pi Studio-Portable-0.1.0.exe` | 单文件免安装版，双击即用，不写注册表 |
+| `dist/Pi-Studio-Setup-0.1.0.exe` | NSIS 安装器：可选安装目录、桌面与开始菜单快捷方式、自带卸载程序 |
+| `dist/Pi-Studio-Portable-0.1.0.exe` | 单文件免安装版，双击即用，不写注册表 |
 
 几个必须知道的点：
 

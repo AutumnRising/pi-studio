@@ -83,10 +83,10 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Pi Studio",
       "deleteAppDataOnUninstall": false,
-      "artifactName": "${productName}-Setup-${version}.${ext}"
+      "artifactName": "Pi-Studio-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "${productName}-Portable-${version}.${ext}"
+      "artifactName": "Pi-Studio-Portable-${version}.${ext}"
     }
   }
 }
