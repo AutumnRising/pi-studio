@@ -1,0 +1,591 @@
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { app } from 'electron'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type {
+  RemoteDeviceInfo,
+  RemoteLibrary,
+  RemoteMessage,
+  RemotePaneInfo,
+  PiRecord
+} from '@shared/types'
+import mobileHtml from './mobile.html?raw'
+import { imageMime } from './images'
+
+const COOKIE = 'pi_remote'
+const MAX_JSON_BODY = 256 * 1024
+const MAX_IMAGES = 4
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+const MAX_IMAGES_TOTAL = 16 * 1024 * 1024
+const MAX_PROMPT_BODY = 24 * 1024 * 1024
+
+/** pi RPC 的图片块：{ type:'image', data: base64, mimeType } */
+export interface RemoteImageInput {
+  type: 'image'
+  data: string
+  mimeType: string
+}
+
+export interface RemoteBackend {
+  verify(token: string, name?: string): Promise<RemoteDeviceInfo | undefined>
+  pair(
+    code: string,
+    name: string,
+    clientId?: string
+  ): Promise<{ device: RemoteDeviceInfo; token: string } | null>
+  panes(): RemotePaneInfo[]
+  library(): Promise<RemoteLibrary>
+  /** 打开已有会话，返回桌面端 paneId */
+  openSession(input: { file: string; cwd: string; title?: string }): Promise<string>
+  /** 在指定项目里新建对话，返回桌面端 paneId */
+  newSession(projectId: string): Promise<string>
+  messages(paneId: string): Promise<RemoteMessage[]>
+  live(paneId: string): { text: string; thinking: string; tools: { id: string; name: string }[]; streaming: boolean }
+  prompt(paneId: string, text: string, images: RemoteImageInput[]): Promise<void>
+  abort(paneId: string): Promise<void>
+  respondUi(paneId: string, payload: PiRecord): void
+  /** 按文件名取回手机端图片（内容寻址，只在本机磁盘内） */
+  image(name: string): { file: string; mime: string } | undefined
+  touch(deviceId: string): Promise<void>
+}
+
+interface Client {
+  res: ServerResponse
+  deviceId: string
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!header) return out
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=')
+    if (index < 0) continue
+    out[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim())
+  }
+  return out
+}
+
+function sendJson(res: ServerResponse, status: number, data: unknown): void {
+  const body = JSON.stringify(data)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff'
+  })
+  res.end(body)
+}
+
+/** 校验手机端传来的图片：只认位图，单张与总量都有上限，避免一条请求把内存打满 */
+function parseImages(raw: unknown): { images: RemoteImageInput[]; error?: string } {
+  if (raw == null) return { images: [] }
+  if (!Array.isArray(raw)) return { images: [], error: '图片格式不正确' }
+  if (raw.length > MAX_IMAGES) return { images: [], error: `一次最多发送 ${MAX_IMAGES} 张图片` }
+  const images: RemoteImageInput[] = []
+  let total = 0
+  for (const item of raw) {
+    const record = (item && typeof item === 'object' ? item : {}) as PiRecord
+    const mimeType = imageMime(record.mimeType)
+    const data = String(record.data ?? '')
+      .replace(/^data:[^;]+;base64,/u, '')
+      .replace(/\s+/gu, '')
+    if (!mimeType || !data) return { images: [], error: '图片格式不支持，请用 JPG / PNG / WebP / GIF' }
+    if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(data)) return { images: [], error: '图片数据不完整' }
+    const bytes = Buffer.byteLength(data, 'base64')
+    if (bytes > MAX_IMAGE_BYTES) return { images: [], error: '单张图片不能超过 8MB' }
+    total += bytes
+    if (total > MAX_IMAGES_TOTAL) return { images: [], error: '图片总大小不能超过 16MB' }
+    images.push({ type: 'image', data, mimeType })
+  }
+  return { images }
+}
+
+function uaDeviceName(userAgent: string | undefined): string {
+  const ua = String(userAgent ?? '')
+  if (!ua) return '手机'
+  if (/iPhone|iPod/u.test(ua)) return 'iPhone'
+  if (/iPad/u.test(ua)) return 'iPad'
+  if (/HarmonyOS|OpenHarmony/iu.test(ua)) return '鸿蒙'
+  if (/Android/iu.test(ua)) return 'Android'
+  if (/Windows/u.test(ua)) return 'Windows'
+  if (/Macintosh|Mac OS X/u.test(ua)) return 'Mac'
+  if (/Linux/u.test(ua)) return 'Linux'
+  return '手机'
+}
+
+/** 手机每次请求都带 x-device-name，用于纠正旧记录里的名字（如 Linux aarch64） */
+function headerDeviceName(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value
+  if (!raw) return ''
+  try {
+    return decodeURIComponent(raw).replace(/[\u0000-\u001f]/gu, '').trim().slice(0, 40)
+  } catch {
+    return ''
+  }
+}
+
+function readBody(req: IncomingMessage, limit = MAX_JSON_BODY): Promise<PiRecord> {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    let overflow = false
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => {
+      if (overflow) return
+      size += chunk.length
+      if (size > limit) {
+        // 不立刻 destroy：让上层还能把 413 写回去，只是不再继续占内存
+        overflow = true
+        chunks.length = 0
+        reject(new Error('请求体过大'))
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (overflow) return
+      if (chunks.length === 0) {
+        resolve({})
+        return
+      }
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        resolve(parsed && typeof parsed === 'object' ? (parsed as PiRecord) : {})
+      } catch {
+        reject(new Error('请求体不是合法 JSON'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+/**
+ * 手机接入的 HTTP 层：只监听回环地址，公网可达性交给隧道。
+ * 接口是白名单式的，手机永远拿不到通用的 pi RPC 通道。
+ */
+export class RemoteServer {
+  private server: Server | null = null
+  private clients = new Set<Client>()
+  private heartbeat: NodeJS.Timeout | null = null
+  private attempts = new Map<string, { count: number; resetAt: number }>()
+  private promptHits = new Map<string, { count: number; resetAt: number }>()
+  /** 打开会话/新建对话会拉起 pi 进程，限制频率避免误触 */
+  private openHits = new Map<string, { count: number; resetAt: number }>()
+
+  constructor(private backend: RemoteBackend) {}
+
+  get port(): number {
+    const address = this.server?.address()
+    return address && typeof address === 'object' ? address.port : 0
+  }
+
+  get connections(): number {
+    return this.clients.size
+  }
+
+  async start(port: number, host = '127.0.0.1'): Promise<number> {
+    if (this.server) return this.port
+    const server = createServer((req, res) => {
+      void this.handle(req, res).catch((error: unknown) => {
+        if (res.headersSent) {
+          res.end()
+          return
+        }
+        sendJson(res, 500, { error: error instanceof Error ? error.message : '服务器内部错误' })
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(port, host, () => {
+        server.off('error', reject)
+        resolve()
+      })
+    })
+    this.server = server
+    this.heartbeat = setInterval(() => {
+      for (const client of [...this.clients]) {
+        try {
+          client.res.write(': ping\n\n')
+        } catch {
+          this.clients.delete(client)
+        }
+      }
+    }, 15_000)
+    return this.port
+  }
+
+  async stop(): Promise<void> {
+    if (this.heartbeat) {
+      clearInterval(this.heartbeat)
+      this.heartbeat = null
+    }
+    for (const client of this.clients) {
+      try {
+        client.res.end()
+      } catch {
+        // already closed
+      }
+    }
+    this.clients.clear()
+    const server = this.server
+    this.server = null
+    if (!server) return
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+
+  closeDevice(deviceId: string): void {
+    for (const client of [...this.clients]) {
+      if (client.deviceId !== deviceId) continue
+      this.clients.delete(client)
+      try {
+        client.res.end()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  broadcast(event: string, data: unknown, deviceId?: string): void {
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+    for (const client of this.clients) {
+      if (deviceId && client.deviceId !== deviceId) continue
+      try {
+        client.res.write(payload)
+      } catch {
+        this.clients.delete(client)
+      }
+    }
+  }
+
+  private tokenOf(req: IncomingMessage): string {
+    const header = req.headers.authorization
+    if (header?.startsWith('Bearer ')) return header.slice(7).trim()
+    return parseCookies(req.headers.cookie)[COOKIE] ?? ''
+  }
+
+  private secure(req: IncomingMessage): boolean {
+    const proto = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim()
+    return proto === 'https'
+  }
+
+  /** 换新配对码时清掉失败计数：别人刷满次数也锁不住你，点一下「换新码」就能重来 */
+  resetPairAttempts(): void {
+    this.attempts.clear()
+  }
+
+  private limited(map: Map<string, { count: number; resetAt: number }>, key: string, max: number, windowMs: number): boolean {
+    const now = Date.now()
+    const entry = map.get(key)
+    if (!entry || entry.resetAt < now) {
+      map.set(key, { count: 1, resetAt: now + windowMs })
+      return false
+    }
+    entry.count += 1
+    return entry.count > max
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const path = url.pathname
+    const ip = req.socket.remoteAddress ?? 'unknown'
+
+    res.setHeader('x-content-type-options', 'nosniff')
+    res.setHeader('referrer-policy', 'no-referrer')
+
+    if (path === '/health') {
+      // 只回一个 ok：公网端口谁都能访问，别主动告诉扫描器这是哪个应用
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (path === '/' || path === '/index.html') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-security-policy':
+          "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        'x-frame-options': 'DENY'
+      })
+      res.end(mobileHtml)
+      return
+    }
+
+    if (path === '/manifest.webmanifest') {
+      res.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8' })
+      res.end(
+        JSON.stringify({
+          name: 'Pi Studio Remote',
+          short_name: 'Pi Remote',
+          start_url: '/',
+          display: 'standalone',
+          background_color: '#fbfbfc',
+          theme_color: '#fbfbfc',
+          icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }]
+        })
+      )
+      return
+    }
+
+    if (path === '/icon.svg') {
+      res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' })
+      res.end(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1f2430"/><path d="M20 46V18h9a9 9 0 0 1 0 18h-9" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="44" cy="42" r="3.5" fill="#8b7cf6"/></svg>'
+      )
+      return
+    }
+
+    if (path === '/app.apk') {
+      // 手机还没配对时也要能装 App，所以这个路由不要求 cookie
+      const file = join(app.getAppPath(), 'resources', 'pi-studio-remote.apk')
+      const info = await stat(file).catch(() => null)
+      if (!info?.isFile()) {
+        sendJson(res, 404, { error: '还没有构建手机 App：在电脑上运行 npm run android' })
+        return
+      }
+      res.writeHead(200, {
+        'content-type': 'application/vnd.android.package-archive',
+        'content-length': String(info.size),
+        'content-disposition': 'attachment; filename="PiRemote.apk"',
+        'cache-control': 'no-cache'
+      })
+      createReadStream(file).pipe(res)
+      return
+    }
+
+    if (path === '/api/pair' && req.method === 'POST') {
+      // 8 位码 + 每 10 分钟 10 次，长期暴露也撞不出来
+      if (this.limited(this.attempts, ip, 10, 10 * 60_000)) {
+        sendJson(res, 429, { error: '尝试次数过多，请 10 分钟后再试' })
+        return
+      }
+      const body = await readBody(req)
+      const code = String(body.code ?? '').trim()
+      const name = String(body.name ?? '').trim().slice(0, 40) || uaDeviceName(req.headers['user-agent'])
+      const clientId = String(body.clientId ?? '').slice(0, 64)
+      if (!/^\d{6,8}$/u.test(code)) {
+        sendJson(res, 400, { error: '请输入配对码' })
+        return
+      }
+      const result = await this.backend.pair(code, name, clientId)
+      if (!result) {
+        sendJson(res, 401, { error: '配对码不正确或已过期' })
+        return
+      }
+      const cookie = [
+        `${COOKIE}=${encodeURIComponent(result.token)}`,
+        'Path=/',
+        'HttpOnly',
+        'SameSite=Strict',
+        'Max-Age=315360000',
+        this.secure(req) ? 'Secure' : ''
+      ]
+        .filter(Boolean)
+        .join('; ')
+      res.setHeader('set-cookie', cookie)
+      sendJson(res, 200, { device: result.device })
+      return
+    }
+
+    const token = this.tokenOf(req)
+    const device = token ? await this.backend.verify(token, headerDeviceName(req.headers['x-device-name'])) : undefined
+    if (!device) {
+      if (path.startsWith('/api/')) sendJson(res, 401, { error: '设备未配对或已被移除' })
+      else {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('Not found')
+      }
+      return
+    }
+    void this.backend.touch(device.id)
+
+    // 图片按内容寻址直出，/api/messages 里只放这个路径
+    if (path.startsWith('/api/image/') && req.method === 'GET') {
+      let name = ''
+      try {
+        name = decodeURIComponent(path.slice('/api/image/'.length))
+      } catch {
+        name = ''
+      }
+      const hit = name ? this.backend.image(name) : undefined
+      if (!hit) {
+        sendJson(res, 404, { error: '图片不存在' })
+        return
+      }
+      res.writeHead(200, {
+        'content-type': hit.mime,
+        'cache-control': 'private, max-age=31536000, immutable',
+        'content-security-policy': "default-src 'none'",
+        'content-disposition': 'inline'
+      })
+      createReadStream(hit.file)
+        .on('error', () => {
+          if (!res.writableEnded) res.end()
+        })
+        .pipe(res)
+      return
+    }
+
+    if (path === '/api/state') {
+      sendJson(res, 200, {
+        device: { id: device.id, name: device.name },
+        panes: this.backend.panes(),
+        serverTime: Date.now()
+      })
+      return
+    }
+
+    if (path === '/api/library') {
+      try {
+        sendJson(res, 200, await this.backend.library())
+      } catch (error) {
+        sendJson(res, 500, { error: error instanceof Error ? error.message : '读取会话列表失败' })
+      }
+      return
+    }
+
+    if (path === '/api/open' && req.method === 'POST') {
+      if (this.limited(this.openHits, device.id, 20, 60_000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' })
+        return
+      }
+      const body = await readBody(req)
+      const file = String(body.file ?? '').trim()
+      const cwd = String(body.cwd ?? '').trim()
+      const title = String(body.title ?? '').trim().slice(0, 120)
+      if (!file || !cwd || file.length > 1024 || cwd.length > 1024 || !file.toLowerCase().endsWith('.jsonl')) {
+        sendJson(res, 400, { error: '会话参数不完整' })
+        return
+      }
+      try {
+        sendJson(res, 200, { paneId: await this.backend.openSession({ file, cwd, title }) })
+      } catch (error) {
+        sendJson(res, 409, { error: error instanceof Error ? error.message : '打开会话失败' })
+      }
+      return
+    }
+
+    if (path === '/api/new' && req.method === 'POST') {
+      if (this.limited(this.openHits, device.id, 20, 60_000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' })
+        return
+      }
+      const body = await readBody(req)
+      const projectId = String(body.projectId ?? '').trim()
+      if (!projectId) {
+        sendJson(res, 400, { error: '请选择项目' })
+        return
+      }
+      try {
+        sendJson(res, 200, { paneId: await this.backend.newSession(projectId) })
+      } catch (error) {
+        sendJson(res, 409, { error: error instanceof Error ? error.message : '新建对话失败' })
+      }
+      return
+    }
+
+    if (path === '/api/events') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no'
+      })
+      // 先垫一段注释，逼着隧道/中间层立即把响应头发出去，否则部分链路会攒够缓冲才回传
+      res.write(`: ${' '.repeat(8192)}\n\n`)
+      res.write(`retry: 3000\n\nevent: hello\ndata: ${JSON.stringify({ device, panes: this.backend.panes() })}\n\n`)
+      const client: Client = { res, deviceId: device.id }
+      this.clients.add(client)
+      req.on('close', () => this.clients.delete(client))
+      return
+    }
+
+    if (path === '/api/live') {
+      const paneId = url.searchParams.get('paneId') ?? ''
+      sendJson(res, 200, this.backend.live(paneId))
+      return
+    }
+
+    if (path === '/api/messages') {
+      const paneId = url.searchParams.get('paneId') ?? ''
+      try {
+        const messages = await this.backend.messages(paneId)
+        sendJson(res, 200, { messages })
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : '读取消息失败' })
+      }
+      return
+    }
+
+    if (path === '/api/prompt' && req.method === 'POST') {
+      if (this.limited(this.promptHits, device.id, 40, 60_000)) {
+        sendJson(res, 429, { error: '发送过于频繁' })
+        return
+      }
+      let body: PiRecord
+      try {
+        body = await readBody(req, MAX_PROMPT_BODY)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '请求体无效'
+        if (message === '请求体过大') {
+          sendJson(res, 413, { error: '图片太大，单张请控制在 8MB 内' })
+        } else {
+          sendJson(res, 400, { error: message })
+        }
+        return
+      }
+      const paneId = String(body.paneId ?? '')
+      const text = String(body.text ?? '').trim()
+      const parsed = parseImages(body.images)
+      if (parsed.error) {
+        sendJson(res, 400, { error: parsed.error })
+        return
+      }
+      if (!text && parsed.images.length === 0) {
+        sendJson(res, 400, { error: '消息不能为空' })
+        return
+      }
+      if (text.length > 20_000) {
+        sendJson(res, 400, { error: '消息过长' })
+        return
+      }
+      try {
+        await this.backend.prompt(paneId, text, parsed.images)
+        sendJson(res, 200, { ok: true })
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : '发送失败' })
+      }
+      return
+    }
+
+    if (path === '/api/abort' && req.method === 'POST') {
+      const body = await readBody(req)
+      await this.backend.abort(String(body.paneId ?? ''))
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (path === '/api/ui' && req.method === 'POST') {
+      const body = await readBody(req)
+      const paneId = String(body.paneId ?? '')
+      const id = String(body.id ?? '')
+      if (!paneId || !id) {
+        sendJson(res, 400, { error: '参数不完整' })
+        return
+      }
+      const payload: PiRecord = { id }
+      if (typeof body.confirmed === 'boolean') payload.confirmed = body.confirmed
+      if (typeof body.cancelled === 'boolean') payload.cancelled = body.cancelled
+      if (typeof body.value === 'string') payload.value = body.value.slice(0, 20_000)
+      this.backend.respondUi(paneId, payload)
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (path === '/api/leave' && req.method === 'POST') {
+      this.closeDevice(device.id)
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    sendJson(res, 404, { error: 'Not found' })
+  }
+}

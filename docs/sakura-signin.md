@@ -1,0 +1,311 @@
+# 樱花每日签到 · 技术交接
+
+> 范围：`src/main/remote/sakuraSign.ts` 及其在 `remote/index.ts`、`SettingsPage.tsx` 中的接线。
+> 阅读前提：知道 Pi Studio 是 Electron 主进程 + React 渲染进程，IPC 契约在 `src/shared/types.ts`。
+
+---
+
+## 1. 一句话结论
+
+签到**必须**过 GeeTest 滑块，所以这套实现不做验证码破解、不存账号密码，而是：
+**用一个长期保留 cookie 的隐藏窗口，到点自动打开官网、自动点「签到」；一旦拦到滑块，就把窗口闪到人面前 + 发系统通知，人拖完自动记账。**
+
+因此它的可靠性上限不是"无人值守 100% 成功"，而是"**绝不静默失败**"——要么签上，要么明确告诉人现在需要你拖一下。
+
+---
+
+## 2. 为什么不能纯 API
+
+| 尝试 | 结果 |
+|---|---|
+| `POST /cgi/v4/user/sign` | 服务端要求 `validate` 参数（GeeTest 产物），缺失直接拒 |
+| `GET /cgi/v4/user/sign?gt` | 只下发 `gt` / `challenge`，不返回签到结果 |
+| 用访问密钥（`Authorization: Bearer`）调 `api.natfrp.com/v4/user/info` | **能读状态**（`sign.signed/days/traffic/last`），但**不能签到** |
+
+结论：**访问密钥只用于"查"，网页登录态才用于"签"**。这两套凭据互相独立，配置里也分开存：
+
+- `remote.sakuraToken` —— 访问密钥，用于 API 探测、拉账号/隧道信息。
+- `persist:sakura` 分区里的 cookie —— 网页登录态，用于真正签到。
+
+---
+
+## 3. 文件与调用链
+
+```
+渲染进程 SettingsPage.tsx
+  ├─ 开关 / 时间框  → remote.update({ sakuraSignin, sakuraSigninAt })
+  ├─ 「登录樱花」    → IPC remote:sakura-login   → RemoteManager.openSakuraLogin()
+  ├─ 「立即签到」    → IPC remote:sakura-checkin → RemoteManager.sakuraCheckin()
+  └─ 订阅 remote:sakura 推送 → setSakuraPanel()
+
+主进程 RemoteManager（src/main/remote/index.ts）
+  ├─ new SakuraSign({ onChange })        // 状态变化 → 推送 + 落盘
+  ├─ init(): sign.setRunner(runScheduledCheckin)
+  │          sign.schedule(enabled, at)
+  └─ update(): signChanged → sign.schedule(...)   // 改开关/时间只重排，不重启隧道
+
+SakuraSign（src/main/remote/sakuraSign.ts）
+  ├─ 调度：planNext / armKick / tick（30s 兜底）
+  ├─ 执行：checkin({ interactive })
+  │    ├─ ensureWindow(partition: 'persist:sakura')
+  │    ├─ loadUserPage → readInfo（页面内 fetch /cgi/v4/user/info）
+  │    ├─ CLICK_SIGN（精确文案点击）
+  │    ├─ waitFor(signed) 8 分钟
+  │    └─ 超时 → startWatch 30 分钟
+  └─ 状态：emit(patch) → hooks.onChange
+```
+
+类型契约（`src/shared/types.ts`）：
+
+- `SakuraSignStatus` —— 签到状态机 + 三个时间戳（`lastAt` / `lastTryAt` / `nextRunAt`）。
+- `SakuraPanel` —— 设置页一次性拿全（账号、隧道、`sign`、frpc 就位情况）。
+- `RemoteConfig.sakuraSignin*` —— 4 个持久化字段（开关、时间、上次成功、上次尝试、结果文案）。
+
+IPC 通道：
+
+| 通道 | 方向 | 说明 |
+|---|---|---|
+| `remote:sakura-status` | invoke | `refresh !== false` 时先刷一次账号 API；传 `false` 只读内存态 |
+| `remote:sakura-tunnels` | invoke | 强制刷新并只回隧道列表 |
+| `remote:sakura-login` | invoke | 打开登录窗口 |
+| `remote:sakura-checkin` | invoke | **立即返回**，进度靠推送 |
+| `remote:sakura` | main → renderer | 状态变化推送，payload 是完整 `SakuraPanel` |
+
+> 注意 `remote:sakura-status` 的参数是「是否刷新」，不是「是否使用缓存」，容易看反。
+
+---
+
+## 4. 调度模型
+
+### 4.1 双定时器
+
+| 定时器 | 周期 | 作用 |
+|---|---|---|
+| `kick`（`setTimeout`） | 一次性，精确到 `nextAt` | 主路径，准点触发 |
+| `timer`（`setInterval`） | 30 秒 | 兜底：休眠唤醒、改系统时间、`setTimeout` 漂移 |
+
+`armKick()` 每次 `setNext()` 都重排；`tick()` 发现"还没到点"就重新 `armKick()`，发现"已经跑过"就重新 `planNext()`。两个定时器都只调 `tick()`，`tick()` 内部用 `runDay` 去重，所以重复触发是安全的。
+
+### 4.2 `planNext()` 的四条分支
+
+```ts
+if (!enabled)                       → nextAt = 0（界面隐藏"下次执行"）
+else if (今天的目标时刻已过 && runDay !== 今天) → nextAt = now + 8s   // 启动/唤醒补签
+else if (今天的目标时刻已过 && runDay === 今天) → 目标推到明天
+else                                → nextAt = 今天目标时刻 + 抖动
+     最终 nextAt = max(now + 20s, ...)   // 防止立刻触发把自己打爆
+```
+
+- **抖动** `0–3 分钟`，按"目标日期"缓存（`jitterDay`），同一天多次调用不会变。
+- **为什么是 8 秒**：`init()` 里主窗口还没渲染完，太快弹窗会打断启动；8 秒足够，又不至于让人等。
+- **为什么用 30 秒轮询兜底而不是长 `setTimeout`**：笔记本合盖休眠后 `setTimeout` 不补偿，`setInterval` 醒来会立刻补一拍，配合 `planNext` 的补签分支正好把漏掉的当天补上。
+
+### 4.3 去重与"先记账再执行"
+
+```ts
+// tick()
+const day = dayKey(new Date(this.nextAt))
+if (this.runDay === day) { this.planNext(); return }   // 今天已跑
+this.runDay = day          // 先记账
+this.planNext()            // 再排下一次
+await this.runner()        // 最后才执行（可能几分钟）
+```
+
+必须按这个顺序：签到可能卡在等滑块上 8 分钟，如果先 `await` 再记账，这 8 分钟里 ticker 每一拍都会再进一次。
+
+`runDay` **只在内存**，重启会丢——这是有意的：重启后如果今天还没签，应该补。代价是同一天重启两次会跑两次，第二次被 API 的 `signed:true` 拦下，只多一次请求。
+
+---
+
+## 5. 状态机
+
+```
+idle ──checkin──▶ running ──┬─▶ done        已签（含"今天已经签过"）
+                            ├─▶ waiting     需要人：未登录 / 要拖滑块 / 找不到按钮
+                            └─▶ error       加载失败、登录超时等硬错误
+waiting ──人拖完，waitFor/startWatch 捕获──▶ done
+```
+
+| 状态 | 界面表现 | 是否终态 |
+|---|---|---|
+| `idle` | 「尚未签到」/ 未登录提示 | 否 |
+| `running` | 「正在签到…」 | 否（可能持续几分钟） |
+| `waiting` | 琥珀色，显示 `message`（"需要完成验证码…"） | 否，人一动就转 `done` |
+| `done` | 绿色成功文案 + 连续天数 | 是（次日重来） |
+| `error` | 红色 `message` | 是（需手动重试） |
+
+关键点：**超时不算 error**。8 分钟没人拖，状态留在 `waiting` 并启动 30 分钟监视器——用户晚点回来拖完，照样记 `done`。这是"绝不静默失败"的具体落点。
+
+---
+
+## 6. 页面操作细节（最容易踩坑的部分）
+
+### 6.1 窗口
+
+- 单例复用：`this.win`，分区固定 `persist:sakura`。第一次 `show=true`（用户点登录），定时任务 `show=false`（隐藏创建）。
+- `setWindowOpenHandler`：登录会跳 `openid.13a.com`，**同窗口内导航**，返回 `deny`。否则弹新窗，`this.win` 就指向一个空壳。
+- `safeLoad` 把 `ERR_ABORTED` 当正常：未登录访问 `/user/` 会 302 到登录页，Electron 视作导航中断。
+- 加载上限 25 秒，超时主动 `webContents.stop()` 并抛"页面加载超时，请检查网络或代理"。
+
+### 6.2 读状态
+
+```js
+// READ_INFO：页面内同源请求，带 cookie
+fetch('/cgi/v4/user/info', { credentials: 'include', headers: { accept: 'application/json' } })
+```
+
+`readInfo()` 有前置判断：**当前 URL 必须以 `https://www.natfrp.com/` 开头**，否则返回 `not-on-site`。原因是在 `openid.13a.com` 上执行同源 fetch 会打到登录站，拿到 404 或 HTML，误判成"未登录"。
+
+`loadUserPage()` 固定等 1800ms：这是 SPA，首屏渲染后才发 `/cgi` 请求，不等会读到空数据。
+
+### 6.3 点签到
+
+```js
+const wanted = ['立即签到', '签到', '每日签到', '点击签到', '签到领流量']
+// 只匹配 textContent 完全等于白名单的 button/a/[role=button]，且 !disabled
+```
+
+**必须精确匹配**：页面上还有「签到记录」「签到规则」这类只做跳转的元素，`includes` 会点错。
+
+返回 `clicked:xxx` 或 `no-button`，后者会走"请手动点一下"的分支，同时仍然等 8 分钟。
+
+### 6.4 等人
+
+- `waitFor(test, timeout)`：2.5 秒一轮，每轮 `readInfo`；窗口被销毁立即返回 `false`。
+- 调用点三处：等登录（8 分钟）、点完等结果（4 秒 / 1.5 秒，只为吃掉请求延迟）、等滑块（8 分钟）。
+- `callAttention()`：`show()` + `focus()` + `flashFrame(true)` + 系统 `Notification`。
+  **Windows 开发态下 `Notification` 经常不弹**，所以 `show()+focus()` 才是主路径，通知只是补充。
+- `startWatch()`：超时后用 60 秒间隔再盯 30 分钟，命中 `signed` 就 `finish()` 并 `hide()`。
+- `raiseWindow()`：`busy` 期间用户又点「立即签到」，不重入流程，只把窗口提到前面并停掉闪烁。
+
+---
+
+## 7. 持久化与合并
+
+`onChange` 里做两件事（都在 `RemoteManager` 构造时注入）：
+
+```ts
+// 1) 成功落盘：state=done 且 lastAt 变化
+sakuraSigninLast = status.lastAt
+sakuraSigninResult = status.message
+
+// 2) 尝试落盘：lastTryAt 变化（成功失败都记，用来证明定时任务真跑过）
+sakuraSigninLastTry = status.lastTryAt
+```
+
+两处都是**变化才写**，但用的是同一个 `this.config` 对象 + 全量 `saveSettings({ remote })`。短时间内连续两次 `emit` 会触发两次写盘，目前可接受（文件小、串行 await 在 Electron 主进程里不会真的并行覆盖）。
+
+`touchAttempt()` 在 `runScheduledCheckin()` 最开头调用——**先记时间再干活**，所以哪怕后面整轮挂住，界面上也能看到"上次尝试 22:03"。
+
+`sakuraPanelSync()` 的合并优先级：
+
+```
+sign（内存态）  >  config.sakuraSigninLast / LastTry / Result（上次落盘）
+account.signed 只在 state !== 'done' 时覆盖 signedToday/days（API 更新）
+```
+
+这样重启后界面立刻有内容，不会显示"尚未签到"。
+
+---
+
+## 8. 配置项
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `sakuraSignin` | `false` | 自动签到开关 |
+| `sakuraSigninAt` | `'09:30'` | `HH:mm`，非法值回退 `09:30` |
+| `sakuraSigninLast` | `0` | 最近成功时间戳 |
+| `sakuraSigninLastTry` | `0` | 最近尝试时间戳（含失败） |
+| `sakuraSigninResult` | `''` | 最近一次结果文案 |
+
+**新增字段必须四处同步默认值**：`src/shared/types.ts`、`src/main/store.ts`、`src/main/remote/index.ts`（`config` 初值）、`src/renderer/src/store/useApp.ts`。漏一处会得到 `undefined`，`undefined > 0` 为 false，界面会静默不显示——不报错，很难查。
+
+改开关或时间走 `update()` 的 `signChanged` 分支，只调 `sign.schedule()`，**不重启隧道**（重启会断手机连接）。
+
+---
+
+## 9. 排障手册
+
+| 症状 | 先看什么 | 常见原因 / 处理 |
+|---|---|---|
+| 「上次成功」停在好几天前 | 账号 API 的 `sign.signed` | 确实没签上；看「上次尝试」有没有更新 |
+| 「上次尝试」也不更新 | 应用是否重启过、`sakuraSignin` 是否为 true | 主进程代码没 `npm run build`；开关关了 |
+| 有「上次尝试」但一直 `waiting` | 签到窗口是否开着、是否在登录页 | 登录态过期；点「登录樱花」重登一次 |
+| 窗口弹了但没人管 | 机器是否锁屏/远程桌面断开 | 锁屏时无法拖滑块，属已知限制 |
+| `no-button` / "没找到签到按钮" | 官网是否改版 | 改 `CLICK_SIGN` 白名单；先用 DevTools 看按钮真实文案 |
+| `error: 页面加载超时` | 网络 / 代理 / 是否开了全局代理 | 樱花域名被代理拦；关代理或加直连规则 |
+| 提示"还没登录"但明明登录过 | `persist:sakura` 分区是否被清 | 清理缓存会连 cookie 一起删 |
+| 到点没动，晚几分钟才动 | `nextRunAt` 是否比设定时间晚 0–3 分钟 | 正常抖动，不是 bug |
+| 时间改了不生效 | `sakuraSigninAt` 是否合法 `HH:mm` | 非法值回退 09:30；看设置页右侧时间框 |
+
+调试入口：设置页 → 手机接入 → 「樱花每日签到」卡片，四行小字分别对应 开关状态 / 上次成功 / 上次尝试 / 下次执行。
+
+---
+
+## 10. 本地验证方法
+
+> 主进程有单实例锁，**必须用独立 `--user-data-dir`**，否则会顶掉用户正在用的实例。
+
+```bash
+# 1) 造配置：开关 true，时间设成"刚刚过去"，清空两个时间戳触发补签
+#    写到 <tmp>/settings.json 的 remote 段
+#    sakuraSignin=true, sakuraSigninAt=<now-1min>, sakuraSigninLast=0, sakuraSigninLastTry=0
+
+# 2) 启动（注意 env -u，否则 Electron 退化成 Node）
+env -u ELECTRON_RUN_AS_NODE ./node_modules/electron/dist/electron.exe . \
+  --user-data-dir=<tmp> --remote-debugging-port=9333
+
+# 3) 读状态（CDP 执行渲染进程表达式）
+window.piStudio.remote.sakuraStatus(false).then(p => p.sign.state + '|' + p.sign.message)
+```
+
+预期时间线（全新 profile，无 cookie）：
+
+```
+t+0s    启动
+t+8s    state=running  "正在检查签到状态…"
+t+12s   state=waiting  "还没登录，请在窗口里登录樱花账号"   ← 跳到 openid.13a.com
+        nextRunAt 自动排到次日 <设定时间> + 抖动
+```
+
+有 cookie 且已签：`t+8s` 直接 `done`，窗口不显示。
+有 cookie 未签但拦住滑块：`waiting`，窗口 `show()+focus()`，任务栏闪烁。
+
+清理：删临时 `user-data-dir`，**按 PID 结束进程**。绝对不要 `taskkill /F /IM electron.exe`——会连用户正在用的 Pi Studio 一起杀掉，隧道随即断开。
+
+---
+
+## 11. 已知限制与后续可做
+
+**设计上不做**：
+- 不破解 GeeTest（滑块/点选）。这是站点反机器人机制，绕过它既不稳定也不合规。
+- 不保存账号密码。登录只发生一次，靠 cookie 长期复用。
+
+**当前限制**：
+1. **必须有人在场**才能完成带滑块的签到。锁屏、远程桌面断开、无人在电脑前时，会停在 `waiting` 直到 30 分钟监视结束。
+2. **登录态过期没有主动探测**。只有到点跑一次才知道，可能白等一轮。`peek()`（隐藏窗口读一次状态）已经写好但**目前无调用点**，可用于"每天首次启动时预热检查"。
+3. **单窗口复用**。用户在签到窗口里手动导航到别的页面，`loadUserPage()` 只在 URL 不在站点内时才导航回去；停在站内子页面会照常工作，但点不到按钮。
+4. **失败不落盘**。只有成功写 `sakuraSigninLast`，失败只更新 `lastTryAt` 和内存里的 `message`；重启后失败文案会回落到上一次的 `sakuraSigninResult`（可能是"签到成功"），有轻微误导。
+5. **`runDay` 不持久化**，同日重启会重复跑一次（被 API 的 `signed` 拦下，无害）。
+6. **站点改版的脆弱点**集中在两处：`READ_INFO` 的接口路径与字段名、`CLICK_SIGN` 的按钮文案。改版后表现为 `no-button` 或读不到 `loggedIn`，不会崩。
+
+**值得做的改进**（按性价比排序）：
+1. 失败也落盘一条 `sakuraSigninResult`（加个 `state` 字段区分成功/失败），解决限制 4。
+2. 启动时若距上次成功 > 20 小时，先 `peek()` 一次，过期就提前弹登录窗，而不是等到点才发现。
+3. 托盘图标加角标/红点，`waiting` 时提示"需要拖滑块"——目前只有窗口和通知，容易被忽略。
+4. 把 `CLICK_SIGN` 的文案白名单挪到配置里，改版时无需改代码。
+
+---
+
+## 12. 改动检查清单
+
+改这个功能时逐条过一遍：
+
+- [ ] 改主进程代码后 `npm run build` 并**重启**（`electron.exe .` 不会热更新）
+- [ ] 新增配置字段：四处默认值同步（见 §8）
+- [ ] 新增 `SakuraSignStatus` 字段：`sakuraSign.ts` 的 `current` 初值 + `types.ts`
+- [ ] 动调度逻辑：确认 `tick()` 里"先 `runDay` 再执行"的顺序没被改掉
+- [ ] 动状态语义：确认超时仍走 `waiting + startWatch`，没有退回 `error`
+- [ ] 改页面选择器：用真实页面验证 `clicked:` 返回值，别只看代码
+- [ ] 文案、日志、示例配置里不出现真实访问密钥（只写 `abcd1234` 这类占位）
+- [ ] 手动跑一遍隔离实例，确认"上次尝试 / 下次执行"两行都更新

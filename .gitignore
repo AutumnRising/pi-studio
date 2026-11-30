@@ -1,0 +1,29 @@
+node_modules/
+out/
+dist/
+release/
+_shots/
+_research/
+.shots/
+
+# 本地工作记忆与调试脚本，不属于产品代码
+.workbuddy/
+
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+.env
+.env.local
+
+# 本地联调用的隔离数据目录
+test-ud/
+test-project/
+
+# Android 构建产物（npm run android 会重新生成）
+android/build/
+android/libs/
+android/keystore/
+dist-android/
+resources/pi-studio-remote.apk

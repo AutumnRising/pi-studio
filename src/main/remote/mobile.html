@@ -1,0 +1,1251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+<meta name="theme-color" content="#fbfbfc" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Pi Remote" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/icon.svg" />
+<title>Pi Studio Remote</title>
+<style>
+  :root {
+    --bg: #fbfbfc;
+    --surface: #ffffff;
+    --surface-2: #f4f4f6;
+    --line: rgba(17, 24, 39, 0.1);
+    --text: #17181c;
+    --text-2: #5c6068;
+    --text-3: #8b9099;
+    --accent: #7c6cf0;
+    --accent-soft: rgba(124, 108, 240, 0.12);
+    --green: #1f9d63;
+    --amber: #c07a12;
+    --red: #cf4444;
+    --radius: 16px;
+    --safe-b: env(safe-area-inset-bottom, 0px);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #131417;
+      --surface: #1b1d22;
+      --surface-2: #23262c;
+      --line: rgba(255, 255, 255, 0.1);
+      --text: #f0f0f2;
+      --text-2: #a8adb6;
+      --text-3: #767b85;
+      --accent: #9a8cf7;
+      --accent-soft: rgba(154, 140, 247, 0.16);
+      --green: #42b883;
+      --amber: #dda142;
+      --red: #e56a6a;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    overscroll-behavior: none;
+  }
+  button, textarea, input { font: inherit; color: inherit; }
+  button { border: 0; background: none; padding: 0; }
+  .hidden { display: none !important; }
+
+  #app { height: 100dvh; height: var(--vvh, 100dvh); display: flex; flex-direction: column; }
+
+  .screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+  /* 登录 */
+  #login { justify-content: center; padding: 32px 24px calc(32px + var(--safe-b)); }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 28px; }
+  .brand-mark {
+    width: 38px; height: 38px; border-radius: 11px; background: #1f2430;
+    display: grid; place-items: center; color: #fff; font-weight: 500; font-size: 19px;
+  }
+  .brand-name { font-size: 16px; font-weight: 500; letter-spacing: 0.2px; }
+  .login-title { font-size: 24px; font-weight: 500; margin: 0 0 6px; }
+  .login-sub { color: var(--text-2); margin: 0 0 26px; font-size: 14px; }
+  .code { display: flex; gap: 8px; margin-bottom: 14px; }
+  .code input {
+    width: 100%; height: 56px; text-align: center; font-size: 24px; letter-spacing: 10px;
+    border-radius: 14px; border: 1px solid var(--line); background: var(--surface); outline: none;
+    padding-left: 10px;
+  }
+  .code input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .primary {
+    width: 100%; height: 52px; border-radius: 14px; background: var(--accent); color: #fff;
+    font-size: 16px; font-weight: 500; margin-top: 6px;
+  }
+  .primary:disabled { opacity: 0.5; }
+  .login-hint { color: var(--text-3); font-size: 12.5px; margin-top: 18px; line-height: 1.7; }
+  .login-hint a { color: var(--accent); text-decoration: underline; }
+  .login-ghost { margin-top: 10px; }
+  .login-error { color: var(--red); font-size: 13px; min-height: 20px; margin-top: 10px; }
+
+  /* 顶栏 */
+  .top {
+    display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px;
+    padding-top: calc(12px + env(safe-area-inset-top, 0px));
+    border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 5;
+  }
+  .icon-btn { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: var(--text-2); }
+  .icon-btn:active { background: var(--surface-2); }
+  .title-wrap { flex: 1; min-width: 0; }
+  .title { font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: 0 0 auto; }
+  .dot.idle { background: var(--green); }
+  .dot.busy { background: var(--amber); animation: pulse 1.4s ease-in-out infinite; }
+  .dot.error { background: var(--red); }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+  .banner {
+    background: var(--accent-soft); color: var(--text-2); font-size: 12.5px;
+    padding: 7px 14px; text-align: center;
+  }
+
+  /* 消息 */
+  .log {
+    flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: 18px 14px 12px; display: flex; flex-direction: column; gap: 16px;
+  }
+  .empty { margin: auto; text-align: center; color: var(--text-3); font-size: 13.5px; padding: 24px; }
+  .empty b { display: block; color: var(--text-2); font-weight: 500; font-size: 15px; margin-bottom: 6px; }
+  .msg { display: flex; flex-direction: column; max-width: 100%; }
+  .msg.user { align-items: flex-end; }
+  .bubble {
+    max-width: 86%; padding: 10px 13px; border-radius: 16px; white-space: pre-wrap;
+    word-break: break-word; overflow-wrap: anywhere;
+  }
+  .msg.user .bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 6px; }
+  .msg.assistant .bubble { background: var(--surface); border: 1px solid var(--line); border-bottom-left-radius: 6px; }
+  .msg.note .bubble { background: var(--surface-2); color: var(--text-2); font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 100%; }
+  .bubble :is(pre) {
+    margin: 8px 0 2px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2);
+    overflow-x: auto; font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre;
+  }
+  .bubble code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2); padding: 1px 5px; border-radius: 5px; }
+  .bubble pre code { background: none; padding: 0; }
+  .msg.user .bubble pre, .msg.user .bubble code { background: rgba(255,255,255,0.16); }
+  .meta { font-size: 11px; color: var(--text-3); margin-top: 5px; display: flex; gap: 8px; align-items: center; }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .tool {
+    font: 11.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-2);
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; padding: 5px 9px;
+  }
+  .tool.err { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, transparent); }
+  details.think { margin-top: 7px; font-size: 12.5px; color: var(--text-2); }
+  details.think summary { cursor: pointer; color: var(--text-3); }
+  details.think div { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--line); white-space: pre-wrap; }
+  .caret { display: inline-block; width: 2px; height: 15px; background: var(--accent); vertical-align: -2px; animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* 输入 */
+  .composer {
+    padding: 10px 12px calc(10px + var(--safe-b));
+    border-top: 1px solid var(--line); background: var(--bg);
+  }
+  .composer-row { display: flex; align-items: flex-end; gap: 8px; }
+  .composer textarea {
+    flex: 1; min-height: 44px; max-height: 132px; resize: none; border-radius: 14px;
+    border: 1px solid var(--line); background: var(--surface); padding: 11px 13px; outline: none; line-height: 1.45;
+  }
+  .composer textarea:focus { border-color: var(--accent); }
+  .attach {
+    width: 40px; height: 44px; border-radius: 12px; color: var(--text-2);
+    display: grid; place-items: center; flex: 0 0 auto;
+  }
+  .attach:active { background: var(--surface-2); }
+  .attach:disabled { opacity: 0.35; }
+  .attach-strip { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 10px; }
+  .shot-pick { position: relative; width: 62px; height: 62px; flex: 0 0 auto; }
+  .shot-pick img {
+    width: 62px; height: 62px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line);
+  }
+  .shot-pick button {
+    position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%;
+    background: #26282e; color: #fff; font-size: 13px; line-height: 1; display: grid; place-items: center;
+  }
+  .shots { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .shots img {
+    width: 168px; max-width: 100%; max-height: 220px; object-fit: cover;
+    border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2);
+  }
+  .msg.note .shots { margin-top: 0; }
+  .viewer {
+    position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,0.92);
+    display: grid; place-items: center; padding: 16px;
+  }
+  .viewer img { max-width: 100%; max-height: 100%; border-radius: 8px; }
+  .send {
+    width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: #fff;
+    display: grid; place-items: center; flex: 0 0 auto;
+  }
+  .send.stop { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); }
+  .send:disabled { opacity: 0.4; }
+
+  /* 抽屉 */
+  .scrim { position: fixed; inset: 0; background: rgba(0,0,0,0.32); z-index: 20; }
+  #pickScrim { z-index: 29; }
+  .drawer {
+    position: fixed; z-index: 21; top: 0; bottom: 0; left: 0; width: min(84vw, 340px);
+    background: var(--surface); border-right: 1px solid var(--line);
+    transform: translateX(-102%); transition: transform 0.22s ease; display: flex; flex-direction: column;
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .drawer.open { transform: none; }
+  .drawer-head { padding: 18px 16px 12px; border-bottom: 1px solid var(--line); }
+  .drawer-head .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .drawer-head .t { font-size: 15px; font-weight: 500; }
+  .drawer-head .s { font-size: 12px; color: var(--text-3); margin-top: 3px; }
+  .new-btn {
+    font-size: 12.5px; color: var(--accent); background: var(--accent-soft);
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    border-radius: 999px; padding: 5px 11px; white-space: nowrap;
+  }
+  .new-btn:active { opacity: 0.65; }
+  .pane-list { flex: 1; overflow-y: auto; padding: 8px; }
+  .sec {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 10px 6px; font-size: 11.5px; color: var(--text-3); letter-spacing: 0.4px;
+  }
+  .sec .count { font-variant-numeric: tabular-nums; }
+  .search {
+    width: 100%; height: 36px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--bg); padding: 0 11px; outline: none; margin: 2px 0 4px; font-size: 13px;
+  }
+  .search:focus { border-color: var(--accent); }
+  .hist {
+    display: flex; flex-direction: column; gap: 1px; padding: 10px; border-radius: 12px;
+    width: 100%; text-align: left;
+  }
+  .hist:active { background: var(--surface-2); }
+  .hist.opening { opacity: 0.45; }
+  .hist .n { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hist .p { font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hint-line { padding: 8px 11px 14px; color: var(--text-3); font-size: 12.5px; line-height: 1.7; }
+  .pane {
+    display: flex; gap: 10px; align-items: center; padding: 11px 10px; border-radius: 12px; width: 100%;
+    text-align: left;
+  }
+  .pane:active { background: var(--surface-2); }
+  .pane.current { background: var(--accent-soft); }
+  .pane .info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+  .pane .n { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pane .p { font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .drawer-foot { padding: 12px 14px calc(14px + var(--safe-b)); border-top: 1px solid var(--line); }
+  .drawer-foot .ghost:not(.hidden) + .ghost { margin-top: 8px; }
+  .ghost { width: 100%; height: 42px; border-radius: 12px; border: 1px solid var(--line); color: var(--text-2); font-size: 14px; }
+
+  /* 审批 */
+  .sheet {
+    position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; background: var(--surface);    border-radius: 20px 20px 0 0; padding: 20px 18px calc(18px + var(--safe-b));
+    box-shadow: 0 -12px 40px rgba(0,0,0,0.18); max-height: 82vh; overflow-y: auto;
+  }
+  .sheet h3 { margin: 0 0 8px; font-size: 16px; font-weight: 500; }
+  .sheet p { margin: 0 0 16px; color: var(--text-2); font-size: 13.5px; white-space: pre-wrap; }
+  .sheet .row { display: flex; flex-direction: column; gap: 8px; }
+  .sheet .opt {
+    height: 46px; border-radius: 12px; border: 1px solid var(--line); font-size: 14.5px; text-align: left; padding: 0 14px;
+  }
+  .sheet .opt:active { background: var(--surface-2); }
+  .sheet .opt.deny { color: var(--red); }
+  .sheet .opt.proj {
+    height: auto; min-height: 52px; padding: 10px 14px;
+    display: flex; flex-direction: column; gap: 2px; align-items: flex-start;
+  }
+  .sheet .opt.proj small {
+    color: var(--text-3); font-size: 11.5px; max-width: 100%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .sheet textarea {
+    width: 100%; min-height: 96px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--bg); padding: 11px 12px; resize: vertical; outline: none; margin-bottom: 10px;
+  }
+  .toast {
+    position: fixed; left: 50%; bottom: calc(92px + var(--safe-b)); transform: translate(-50%, 8px);
+    background: #26282e; color: #fff; font-size: 13px; padding: 9px 14px; border-radius: 10px;
+    opacity: 0; pointer-events: none; transition: 0.2s ease; z-index: 40; max-width: 86vw;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+</style>
+</head>
+<body>
+<div id="app">
+  <section id="login" class="screen">
+    <div class="brand"><div class="brand-mark">π</div><div class="brand-name">Pi Studio</div></div>
+    <h1 class="login-title">连接你的电脑</h1>
+    <p class="login-sub">在电脑的「设置 → 手机接入」里扫码，或输入 8 位配对码。</p>
+    <div class="code"><input id="codeInput" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="00000000" /></div>
+    <div class="login-error" id="loginError"></div>
+    <button class="primary" id="pairBtn">配对</button>
+    <button class="ghost login-ghost hidden" id="loginServerBtn">更换服务器地址</button>
+    <p class="login-hint">配对后这台设备会记住登录状态。<br />电脑上的 Pi Studio 需要保持运行，手机只负责遥控。</p>
+    <p class="login-hint hidden" id="appDownload">想把它装成 App？<a href="/app.apk">下载 Android 安装包</a></p>
+  </section>
+
+  <section id="main" class="screen hidden">
+    <header class="top">
+      <button class="icon-btn" id="menuBtn" aria-label="切换对话">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+      </button>
+      <div class="title-wrap">
+        <div class="title" id="paneTitle">未选择对话</div>
+        <div class="sub" id="paneSub"></div>
+      </div>
+      <span class="dot" id="paneDot"></span>
+    </header>
+    <div class="banner hidden" id="banner">连接已断开，正在重连…</div>
+    <main class="log" id="log"></main>
+    <footer class="composer">
+      <div class="attach-strip hidden" id="attachStrip"></div>
+      <div class="composer-row">
+        <button class="attach" id="attachBtn" aria-label="添加图片">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="8.8" cy="8.8" r="1.8"/><path d="m21 15.5-4.2-4.2a2 2 0 0 0-2.8 0L5 20"/></svg>
+        </button>
+        <textarea id="input" rows="1" placeholder="发消息…" enterkeyhint="enter"></textarea>
+        <button class="send" id="sendBtn" aria-label="发送">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        </button>
+      </div>
+      <input type="file" id="fileInput" accept="image/*" multiple hidden />
+    </footer>
+  </section>
+
+  <div class="scrim hidden" id="scrim"></div>
+  <aside class="drawer" id="drawer">
+    <div class="drawer-head">
+      <div class="row">
+        <div class="t">对话</div>
+        <button class="new-btn" id="newBtn">＋ 新建</button>
+      </div>
+      <div class="s" id="devName">已连接</div>
+    </div>
+    <div class="pane-list" id="drawerBody">
+      <div class="sec"><span>已打开</span><span class="count" id="paneCount"></span></div>
+      <div id="paneList"></div>
+      <div class="sec"><span>历史会话</span><span class="count" id="histCount"></span></div>
+      <input class="search" id="histSearch" type="search" placeholder="搜索标题或项目" />
+      <div id="histList"><div class="hint-line">正在读取…</div></div>
+    </div>
+    <div class="drawer-foot">
+      <button class="ghost hidden" id="serverBtn">服务器地址</button>
+      <button class="ghost" id="logoutBtn">解除本机配对</button>
+    </div>
+  </aside>
+
+  <div class="scrim hidden" id="pickScrim"></div>
+  <div class="sheet hidden" id="picker"></div>
+  <div class="sheet hidden" id="sheet"></div>
+  <div class="viewer hidden" id="viewer"><img id="viewerImg" alt="图片" /></div>
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var state = {
+    panes: [],
+    current: null,
+    messages: {},
+    live: {},
+    pending: [],
+    streaming: false,
+    connected: false,
+    streamOk: false,
+    msgJson: {},
+    device: null,
+    library: null,
+    libraryAt: 0,
+    histFilter: '',
+    opening: false,
+    attachments: [],
+    sending: false
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var logEl = $('log');
+  var inputEl = $('input');
+  var sendBtn = $('sendBtn');
+  var attachBtn = $('attachBtn');
+  var MAX_SHOTS = 4;
+  var MAX_SHOT_BYTES = 8 * 1024 * 1024;
+
+  function esc(text) {
+    return String(text == null ? '' : text)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function inline(text) {
+    return esc(text)
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  }
+
+  function renderText(text) {
+    var out = '';
+    var parts = String(text || '').split(/```/);
+    for (var i = 0; i < parts.length; i += 1) {
+      if (i % 2 === 1) {
+        var body = parts[i].replace(/^[a-zA-Z0-9_+-]*\n/, '');
+        out += '<pre><code>' + esc(body.replace(/\n$/, '')) + '</code></pre>';
+      } else if (parts[i]) {
+        out += inline(parts[i]);
+      }
+    }
+    return out;
+  }
+
+  // 给电脑端看的设备名。navigator.platform 在安卓上只会返回 "Linux aarch64"，
+  // 所以统一按 UA 解析：系统（能拿到机型就带机型）+ 浏览器。
+  function deviceName() {
+    var ua = navigator.userAgent || '';
+    var os = '手机';
+    if (/iPhone|iPod/.test(ua)) os = 'iPhone';
+    else if (/iPad/.test(ua)) os = 'iPad';
+    else if (/HarmonyOS|OpenHarmony/i.test(ua)) os = '鸿蒙';
+    else if (/Android/i.test(ua)) os = 'Android';
+    else if (/Windows/.test(ua)) os = 'Windows';
+    else if (/Macintosh|Mac OS X/.test(ua)) os = 'Mac';
+    else if (/Linux/.test(ua)) os = 'Linux';
+
+    var model = '';
+    var m = ua.match(/;\s*([A-Za-z0-9][A-Za-z0-9 _+.-]{1,20}?)\s+Build\//);
+    if (m && !/^(K|wv|Mobile|Tablet)$/i.test(m[1])) model = m[1].trim();
+
+    var browser = /MicroMessenger/i.test(ua) ? '微信'
+      : /MQQBrowser/i.test(ua) ? 'QQ 浏览器'
+      : /UCBrowser/i.test(ua) ? 'UC'
+      : /HuaweiBrowser/i.test(ua) ? '华为浏览器'
+      : /MiuiBrowser/i.test(ua) ? '小米浏览器'
+      : /HeyTapBrowser/i.test(ua) ? 'OPPO 浏览器'
+      : /VivoBrowser/i.test(ua) ? 'vivo 浏览器'
+      : /SamsungBrowser/i.test(ua) ? '三星浏览器'
+      : /Quark/i.test(ua) ? '夸克'
+      : /EdgA|EdgiOS|Edg\//.test(ua) ? 'Edge'
+      : /FxiOS|Firefox/.test(ua) ? 'Firefox'
+      : /CriOS|Chrome\//.test(ua) ? 'Chrome'
+      : /Safari\//.test(ua) ? 'Safari'
+      : '浏览器';
+
+    return (model ? os + ' ' + model : os) + ' · ' + browser;
+  }
+
+  // 同一台手机重新配对时复用旧记录，避免设备列表越堆越多
+  function clientId() {
+    var key = 'pi-studio-client';
+    var id = '';
+    try { id = localStorage.getItem(key) || ''; } catch (e) {}
+    if (!id) {
+      id = 'c-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      try { localStorage.setItem(key, id); } catch (e) {}
+    }
+    return id;
+  }
+
+  function fmtTime(ts) {
+    try {
+      var d = new Date(ts || Date.now());
+      return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+    } catch (e) { return ''; }
+  }
+
+  function fmtTokens(n) {
+    if (!n) return '0';
+    if (n < 1000) return String(n);
+    return (n / 1000).toFixed(n < 10000 ? 1 : 0) + 'k';
+  }
+
+  function fmtAgo(ts) {
+    if (!ts) return '';
+    var diff = Date.now() - ts;
+    if (diff < 60e3) return '刚刚';
+    if (diff < 3600e3) return Math.floor(diff / 60e3) + ' 分钟前';
+    if (diff < 86400e3) return Math.floor(diff / 3600e3) + ' 小时前';
+    if (diff < 7 * 86400e3) return Math.floor(diff / 86400e3) + ' 天前';
+    var d = new Date(ts);
+    return (d.getMonth() + 1) + '-' + d.getDate();
+  }
+
+  function baseName(path) {
+    var parts = String(path || '').split(/[\\/]/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : '';
+  }
+
+  // ---- 图片 ----
+  function shotsHtml(images) {
+    if (!images || !images.length) return '';
+    return '<div class="shots">' + images.map(function (src) {
+      return '<img class="shot" src="' + esc(src) + '" loading="lazy" alt="图片" />';
+    }).join('') + '</div>';
+  }
+
+  function renderAttachments() {
+    var strip = $('attachStrip');
+    if (!state.attachments.length) {
+      strip.classList.add('hidden');
+      strip.innerHTML = '';
+      return;
+    }
+    strip.classList.remove('hidden');
+    strip.innerHTML = state.attachments.map(function (item, index) {
+      return '<div class="shot-pick"><img src="' + esc(item.url) + '" alt="" />' +
+        '<button data-remove="' + index + '" aria-label="移除图片">×</button></div>';
+    }).join('');
+  }
+
+  function addFiles(files) {
+    var list = Array.prototype.slice.call(files || []);
+    for (var i = 0; i < list.length; i += 1) {
+      if (state.attachments.length >= MAX_SHOTS) { toast('最多 ' + MAX_SHOTS + ' 张图片'); break; }
+      var file = list[i];
+      if (!/^image\//.test(file.type)) { toast('只支持图片'); continue; }
+      if (file.size > MAX_SHOT_BYTES) { toast('单张图片不能超过 8MB'); continue; }
+      state.attachments.push({ file: file, url: URL.createObjectURL(file) });
+    }
+    renderAttachments();
+  }
+
+  function clearAttachments() {
+    state.attachments.forEach(function (item) {
+      // 乐观消息和失败后恢复的预览还在引用这些地址，留够时间再回收
+      setTimeout(function () { URL.revokeObjectURL(item.url); }, 10 * 60 * 1000);
+    });
+    state.attachments = [];
+    renderAttachments();
+  }
+
+  function readImageFile(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var result = String(reader.result || '');
+        var comma = result.indexOf(',');
+        resolve({ mimeType: file.type || 'image/jpeg', data: comma >= 0 ? result.slice(comma + 1) : result });
+      };
+      reader.onerror = function () { reject(new Error('读取图片失败')); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function toast(message) {
+    var el = $('toast');
+    el.textContent = message;
+    el.classList.add('show');
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(function () { el.classList.remove('show'); }, 2600);
+  }
+
+  function api(path, options) {
+    options = options || {};
+    // ngrok-skip-browser-warning：免费版 ngrok 会给无 cookie 的请求插提示页，
+    // 带上这个 header 后 XHR 直接放行；其它通道会忽略这个无关 header
+    var headers = { 'x-device-name': encodeURIComponent(deviceName()), 'ngrok-skip-browser-warning': '1' };
+    if (options.body) headers['content-type'] = 'application/json';
+    return fetch(path, {
+      method: options.method || 'GET',
+      headers: headers,
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      credentials: 'same-origin'
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (!response.ok) {
+          if (response.status === 401 && path !== '/api/pair') showLogin();
+          throw new Error(data.error || ('请求失败（' + response.status + '）'));
+        }
+        return data;
+      });
+    });
+  }
+
+  // ---- 登录 ----
+  function showLogin() {
+    $('login').classList.remove('hidden');
+    $('main').classList.add('hidden');
+    closeDrawer();
+  }
+
+  function showMain() {
+    $('login').classList.add('hidden');
+    $('main').classList.remove('hidden');
+  }
+
+  function pair(code, silent) {
+    var button = $('pairBtn');
+    button.disabled = true;
+    $('loginError').textContent = '';
+    api('/api/pair', { method: 'POST', body: { code: code, name: deviceName(), clientId: clientId() } })
+      .then(function () { boot(); })
+      .catch(function (error) {
+        if (!silent) $('loginError').textContent = error.message;
+      })
+      .finally(function () { button.disabled = false; });
+  }
+
+  $('pairBtn').addEventListener('click', function () {
+    var code = $('codeInput').value.replace(/\D/g, '');
+    if (code.length < 6 || code.length > 8) { $('loginError').textContent = '请输入 8 位配对码'; return; }
+    pair(code, false);
+  });
+  $('codeInput').addEventListener('input', function (event) {
+    var digits = event.target.value.replace(/\D/g, '').slice(0, 8);
+    event.target.value = digits;
+    if (digits.length === 8) pair(digits, true);
+  });
+
+  // ---- 数据 ----
+  function boot() {
+    return syncState().then(function () {
+      showMain();
+      connect();
+    }).catch(function () { /* 401 已在 api 里处理 */ });
+  }
+
+  // 拉一次完整状态：SSE 在部分手机浏览器/隧道下会丢事件，靠它兜底
+  function syncState() {
+    return api('/api/state').then(function (data) {
+      state.device = data.device;
+      state.panes = data.panes || [];
+      $('devName').textContent = (data.device && data.device.name ? data.device.name + ' · ' : '') + '已连接';
+      renderPanes();
+      if (!state.current || !findPane(state.current)) {
+        var first = state.panes[0];
+        if (first) selectPane(first.id);
+        else renderLog();
+      }
+      renderHeader();
+    });
+  }
+
+  function findPane(id) {
+    for (var i = 0; i < state.panes.length; i += 1) if (state.panes[i].id === id) return state.panes[i];
+    return null;
+  }
+
+  function connect() {
+    if (window.__es) return;
+    var source = new EventSource('/api/events');
+    window.__es = source;
+    source.addEventListener('open', function () {
+      state.connected = true;
+      $('banner').classList.add('hidden');
+      renderHeader();
+      renderPanes();
+      // 重连后补一次全量状态，避免断线期间错过的会话
+      syncState().catch(function () {});
+    });
+    source.addEventListener('error', function () {
+      state.connected = false;
+      state.streamOk = false;
+      $('banner').classList.remove('hidden');
+      // 设备被移除时 SSE 会一直重连，这里探一次状态，把页面退回登录
+      if (!source.reconnectCheck) {
+        source.reconnectCheck = setTimeout(function () {
+          source.reconnectCheck = null;
+          fetch('/api/state', {
+            credentials: 'same-origin',
+            headers: { 'ngrok-skip-browser-warning': '1' }
+          }).then(function (response) {
+            if (response.status === 401) { source.close(); window.__es = null; showLogin(); }
+          }).catch(function () {});
+        }, 4000);
+      }
+    });
+    source.addEventListener('hello', function (event) {
+      var data = JSON.parse(event.data);
+      state.streamOk = true;
+      state.device = data.device;
+      state.panes = data.panes || [];
+      renderPanes();
+      if (!state.current && state.panes[0]) selectPane(state.panes[0].id);
+      else if (state.current) refreshCurrent();
+      renderHeader();
+    });
+    source.addEventListener('pane', function (event) {
+      state.streamOk = true;
+      var pane = JSON.parse(event.data).pane;
+      var found = false;
+      state.panes = state.panes.map(function (item) {
+        if (item.id === pane.id) { found = true; return pane; }
+        return item;
+      });
+      if (!found) state.panes.unshift(pane);
+      if (pane.id === state.current) {
+        state.streaming = !!pane.streaming;
+        renderHeader();
+        renderSend();
+      }
+      renderPanes();
+    });
+    source.addEventListener('pane-removed', function (event) {
+      var paneId = JSON.parse(event.data).paneId;
+      state.panes = state.panes.filter(function (item) { return item.id !== paneId; });
+      if (state.current === paneId) {
+        state.current = null;
+        state.panes[0] ? selectPane(state.panes[0].id) : renderLog();
+      }
+      renderPanes();
+    });
+    source.addEventListener('messages', function (event) {
+      var data = JSON.parse(event.data);
+      state.messages[data.paneId] = data.messages || [];
+      state.msgJson[data.paneId] = JSON.stringify(data.messages || []);
+      if (data.paneId === state.current) renderLog();
+    });
+    source.addEventListener('live', function (event) {
+      var data = JSON.parse(event.data);
+      state.live[data.paneId] = data.streaming ? data : null;
+      state.streaming = data.paneId === state.current ? !!data.streaming : state.streaming;
+      if (data.paneId === state.current) { renderLive(); renderSend(); }
+    });
+    source.addEventListener('ui', function (event) {
+      var data = JSON.parse(event.data);
+      state.pending.push(data);
+      renderSheet();
+    });
+    source.addEventListener('notice', function (event) {
+      var data = JSON.parse(event.data);
+      if (data.message) toast(data.message);
+    });
+  }
+
+  function selectPane(id) {
+    if (!id) return;
+    state.current = id;
+    state.streaming = false;
+    state.live[id] = null;
+    clearAttachments();
+    renderPanes();
+    renderHeader();
+    renderLog();
+    api('/api/messages?paneId=' + encodeURIComponent(id))
+      .then(function (data) {
+        state.messages[id] = data.messages || [];
+        state.msgJson[id] = JSON.stringify(state.messages[id]);
+        if (state.current === id) renderLog();
+      })
+      .catch(function (error) { toast(error.message); });
+    closeDrawer();
+  }
+
+  function refreshCurrent() {
+    if (!state.current) return;
+    var id = state.current;
+    api('/api/messages?paneId=' + encodeURIComponent(id))
+      .then(function (data) {
+        var json = JSON.stringify(data.messages || []);
+        if (state.msgJson[id] === json) return;
+        state.msgJson[id] = json;
+        state.messages[id] = data.messages || [];
+        if (state.current === id) renderLog();
+      })
+      .catch(function () {});
+  }
+
+  // ---- 历史会话与新建 ----
+  var libraryLoading = false;
+
+  function projectNameOf(cwd) {
+    var projects = (state.library && state.library.projects) || [];
+    for (var i = 0; i < projects.length; i += 1) {
+      if (projects[i].path === cwd) return projects[i].name || baseName(cwd);
+    }
+    return baseName(cwd) || '会话';
+  }
+
+  function loadLibrary(force) {
+    if (libraryLoading) return Promise.resolve();
+    if (!force && state.library && Date.now() - state.libraryAt < 10000) {
+      renderHistory();
+      return Promise.resolve();
+    }
+    libraryLoading = true;
+    $('histList').innerHTML = '<div class="hint-line">正在读取…</div>';
+    return api('/api/library')
+      .then(function (data) {
+        state.library = { projects: data.projects || [], sessions: data.sessions || [] };
+        state.libraryAt = Date.now();
+        renderHistory();
+      })
+      .catch(function (error) {
+        $('histList').innerHTML = '<div class="hint-line">读取失败：' + esc(error.message) + '</div>';
+      })
+      .finally(function () { libraryLoading = false; });
+  }
+
+  function renderHistory() {
+    if (!state.library) return;
+    var sessions = state.library.sessions || [];
+    $('histCount').textContent = sessions.length ? String(sessions.length) : '';
+    var filter = state.histFilter.trim().toLowerCase();
+    var filtered = sessions.filter(function (session) {
+      if (!filter) return true;
+      return String(session.title || '').toLowerCase().indexOf(filter) >= 0 ||
+        projectNameOf(session.cwd).toLowerCase().indexOf(filter) >= 0 ||
+        String(session.preview || '').toLowerCase().indexOf(filter) >= 0;
+    });
+    if (!filtered.length) {
+      $('histList').innerHTML = '<div class="hint-line">' +
+        (sessions.length ? '没有匹配的会话' : '还没有历史会话，点右上角「＋ 新建」开始。') + '</div>';
+      return;
+    }
+    var shown = filtered.slice(0, 60);
+    $('histList').innerHTML = shown.map(function (session) {
+      var meta = [
+        projectNameOf(session.cwd),
+        fmtAgo(session.updatedAt),
+        session.messageCount ? session.messageCount + ' 条' : ''
+      ].filter(Boolean).join(' · ');
+      return '<button class="hist" data-file="' + esc(session.file) + '" data-cwd="' + esc(session.cwd) +
+        '" data-title="' + esc(session.title || '会话') + '">' +
+        '<span class="n">' + esc(session.title || '未命名会话') + '</span>' +
+        '<span class="p">' + esc(meta) + '</span></button>';
+    }).join('') + (filtered.length > shown.length
+      ? '<div class="hint-line">仅显示最近 ' + shown.length + ' 条，可搜索缩小范围</div>'
+      : '');
+  }
+
+  function openSession(file, cwd, title, button) {
+    if (state.opening) return;
+    state.opening = true;
+    if (button) button.classList.add('opening');
+    api('/api/open', { method: 'POST', body: { file: file, cwd: cwd, title: title } })
+      .then(function (data) {
+        return syncState().then(function () {
+          closeDrawer();
+          if (data.paneId) selectPane(data.paneId);
+          loadLibrary(true);
+        });
+      })
+      .catch(function (error) { toast(error.message); })
+      .finally(function () {
+        state.opening = false;
+        if (button) button.classList.remove('opening');
+      });
+  }
+
+  function hidePicker() {
+    $('picker').classList.add('hidden');
+    $('picker').innerHTML = '';
+    $('pickScrim').classList.add('hidden');
+  }
+
+  function openPicker() {
+    if (!state.library) {
+      loadLibrary(true).then(function () { if (state.library) openPicker(); });
+      return;
+    }
+    var projects = state.library.projects || [];
+    var html = '<h3>新建对话</h3><p>选一个项目，pi 会在电脑上启动新会话。</p><div class="row">';
+    if (!projects.length) {
+      html += '<div class="hint-line">电脑上还没有项目，请先在 Pi Studio 里打开一个文件夹。</div>';
+    }
+    projects.forEach(function (project) {
+      html += '<button class="opt proj" data-project="' + esc(project.id) + '">' +
+        '<span>' + esc(project.name) + '</span><small>' + esc(project.path) + '</small></button>';
+    });
+    html += '</div>';
+    $('picker').innerHTML = html;
+    $('picker').classList.remove('hidden');
+    $('pickScrim').classList.remove('hidden');
+  }
+
+  function createChat(projectId) {
+    if (state.opening) return;
+    state.opening = true;
+    $('picker').innerHTML = '<h3>新建对话</h3><p>正在电脑上启动 pi，请稍候…</p>';
+    api('/api/new', { method: 'POST', body: { projectId: projectId } })
+      .then(function (data) {
+        return syncState().then(function () {
+          hidePicker();
+          closeDrawer();
+          if (data.paneId) selectPane(data.paneId);
+          loadLibrary(true);
+        });
+      })
+      .catch(function (error) {
+        hidePicker();
+        toast(error.message);
+      })
+      .finally(function () { state.opening = false; });
+  }
+
+  // SSE 在部分链路（例如 Cloudflare 快速隧道）会被缓冲成 0 字节，这时靠轮询保证可用
+  var pollPaneTick = 0;
+  function pollPane() {
+    if (!state.current) return;
+    pollPaneTick += 1;
+    var id = state.current;
+    api('/api/live?paneId=' + encodeURIComponent(id))
+      .then(function (data) {
+        if (state.current !== id) return;
+        var next = data && (data.text || data.thinking || (data.tools && data.tools.length)) ? data : null;
+        var changed = JSON.stringify(next) !== JSON.stringify(state.live[id] || null);
+        var streamChanged = !!data.streaming !== !!state.streaming;
+        state.live[id] = next;
+        state.streaming = !!data.streaming;
+        if (changed) { if (next) renderLive(); else renderLog(); }
+        else if (streamChanged) { renderLog(); renderSend(); }
+      })
+      .catch(function () {});
+    // 生成中每次都对消息，空闲时 6 秒对一次，避免长对话反复全量拉取
+    if (state.streaming || pollPaneTick % 3 === 0) refreshCurrent();
+  }
+
+  var pollTick = 0;
+  setInterval(function () {
+    if (!state.device || document.hidden) return;
+    pollTick += 1;
+    // SSE 正常时 12 秒对一次账；被缓冲时 2 秒拉一次
+    var every = state.streamOk ? 6 : 1;
+    if (pollTick % every !== 0) return;
+    syncState().catch(function () {});
+    pollPane();
+  }, 2000);
+
+  // ---- 渲染 ----
+  function renderHeader() {
+    var pane = findPane(state.current);
+    $('paneTitle').textContent = pane ? pane.title : '未选择对话';
+    $('paneSub').textContent = pane ? [pane.projectName, pane.model].filter(Boolean).join(' · ') : '';
+    var dot = $('paneDot');
+    dot.className = 'dot';
+    if (!state.connected) return;
+    if (!pane) return;
+    if (pane.status === 'error') dot.classList.add('error');
+    else if (pane.streaming || state.streaming) dot.classList.add('busy');
+    else dot.classList.add('idle');
+  }
+
+  function renderPanes() {
+    var list = $('paneList');
+    $('paneCount').textContent = state.panes.length ? String(state.panes.length) : '';
+    if (!state.panes.length) {
+      list.innerHTML = '<div class="hint-line">还没有打开的对话，从下面历史里选一个，或直接新建。</div>';
+      return;
+    }
+    list.innerHTML = state.panes.map(function (pane) {
+      var cls = 'pane' + (pane.id === state.current ? ' current' : '');
+      var status = pane.status === 'error' ? 'error' : pane.streaming ? 'busy' : 'idle';
+      return '<button class="' + cls + '" data-pane="' + esc(pane.id) + '">' +
+        '<span class="dot ' + status + '"></span>' +
+        '<span class="info"><span class="n">' + esc(pane.title) + '</span>' +
+        '<span class="p">' + esc(pane.projectName || '') + '</span></span></button>';
+    }).join('');
+  }
+
+  function messageHtml(message) {
+    if (message.role === 'note') {
+      return '<div class="msg note">' +
+        (message.text ? '<div class="bubble">' + esc(message.text) + '</div>' : '') +
+        shotsHtml(message.images) + '</div>';
+    }
+    if (message.role === 'user') {
+      return '<div class="msg user"><div class="bubble">' + renderText(message.text) + shotsHtml(message.images) + '</div>' +
+        '<div class="meta">' + fmtTime(message.timestamp) + '</div></div>';
+    }
+    var html = '<div class="msg assistant">';
+    if (message.thinking) {
+      html += '<details class="think"><summary>思考过程</summary><div>' + esc(message.thinking) + '</div></details>';
+    }
+    if (message.text) html += '<div class="bubble">' + renderText(message.text) + '</div>';
+    if (message.tools && message.tools.length) {
+      html += '<div class="tools">' + message.tools.map(function (tool) {
+        return '<span class="tool' + (tool.status === 'error' ? ' err' : '') + '">' + esc(tool.name) + '</span>';
+      }).join('') + '</div>';
+    }
+    var meta = [];
+    if (message.usage) {
+      meta.push('↑' + fmtTokens(message.usage.input) + ' ↓' + fmtTokens(message.usage.output));
+      if (message.usage.cost) meta.push('$' + message.usage.cost.toFixed(4));
+    }
+    meta.push(fmtTime(message.timestamp));
+    html += '<div class="meta">' + meta.join(' · ') + '</div></div>';
+    return html;
+  }
+
+  function renderLog() {
+    if (!state.current) {
+      logEl.innerHTML = '<div class="empty"><b>还没有可遥控的对话</b>点左上角菜单，可以打开历史会话或新建对话。</div>';
+      renderHeader();
+      renderSend();
+      return;
+    }
+    var messages = state.messages[state.current] || [];
+    var html = messages.map(messageHtml).join('');
+    var live = state.live[state.current];
+    if (live && (live.text || live.thinking || (live.tools && live.tools.length))) {
+      html += '<div class="msg assistant" id="liveMsg">';
+      if (live.thinking) {
+        html += '<details class="think" open><summary>思考中</summary><div>' + esc(live.thinking) + '</div></details>';
+      }
+      if (live.text) html += '<div class="bubble">' + renderText(live.text) + '<span class="caret"></span></div>';
+      if (live.tools && live.tools.length) {
+        html += '<div class="tools">' + live.tools.map(function (tool) {
+          return '<span class="tool">' + esc(tool.name) + '</span>';
+        }).join('') + '</div>';
+      }
+      html += '</div>';
+    } else if (state.streaming && live) {
+      html += '<div class="msg assistant" id="liveMsg"><div class="meta">正在等待模型输出…</div></div>';
+    } else if (state.streaming) {
+      html += '<div class="msg assistant" id="liveMsg"><div class="meta">正在执行…</div></div>';
+    }
+    if (!html) {
+      html = '<div class="empty"><b>继续这段对话</b>下面输入内容，电脑上的 agent 会接着跑。</div>';
+    }
+    var stick = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 120;
+    logEl.innerHTML = html;
+    if (stick) logEl.scrollTop = logEl.scrollHeight;
+    renderHeader();
+    renderSend();
+  }
+
+  function renderLive() {
+    var live = state.live[state.current];
+    var existing = $('liveMsg');
+    if (!live) { renderLog(); return; }
+    if (!existing) { renderLog(); return; }
+    var html = '';
+    if (live.thinking) html += '<details class="think" open><summary>思考中</summary><div>' + esc(live.thinking) + '</div></details>';
+    if (live.text) html += '<div class="bubble">' + renderText(live.text) + '<span class="caret"></span></div>';
+    if (live.tools && live.tools.length) {
+      html += '<div class="tools">' + live.tools.map(function (tool) {
+        return '<span class="tool">' + esc(tool.name) + '</span>';
+      }).join('') + '</div>';
+    }
+    var stick = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 120;
+    existing.innerHTML = html;
+    if (stick) logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function renderSend() {
+    var busy = !!state.streaming;
+    sendBtn.classList.toggle('stop', busy);
+    sendBtn.innerHTML = busy
+      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>'
+      : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+    sendBtn.disabled = !state.current || state.sending;
+    attachBtn.disabled = !state.current || state.sending;
+  }
+
+  function send() {
+    if (!state.current || state.sending) return;
+    if (state.streaming) {
+      api('/api/abort', { method: 'POST', body: { paneId: state.current } }).catch(function (error) { toast(error.message); });
+      return;
+    }
+    var text = inputEl.value.trim();
+    var picked = state.attachments.slice();
+    if (!text && !picked.length) return;
+    var pane = state.current;
+    inputEl.value = '';
+    inputEl.style.height = 'auto';
+    state.sending = true;
+    renderSend();
+    Promise.all(picked.map(function (item) { return readImageFile(item.file); }))
+      .then(function (images) {
+        state.messages[pane] = (state.messages[pane] || []).concat([{
+          id: 'local', role: 'user', text: text,
+          images: picked.map(function (item) { return item.url; }),
+          timestamp: Date.now()
+        }]);
+        clearAttachments();
+        if (state.current === pane) renderLog();
+        var body = { paneId: pane, text: text };
+        if (images.length) body.images = images;
+        return api('/api/prompt', { method: 'POST', body: body });
+      })
+      .catch(function (error) {
+        // 发送失败：撤掉乐观消息，文字与图片放回输入区，方便直接重试
+        state.messages[pane] = (state.messages[pane] || []).filter(function (item) { return item.id !== 'local'; });
+        if (state.current === pane) {
+          renderLog();
+          picked.forEach(function (item) {
+            if (state.attachments.length < MAX_SHOTS) state.attachments.push(item);
+          });
+          renderAttachments();
+          if (!inputEl.value && text) {
+            inputEl.value = text;
+            inputEl.style.height = 'auto';
+            inputEl.style.height = Math.min(inputEl.scrollHeight, 132) + 'px';
+          }
+        }
+        toast(error.message);
+      })
+      .finally(function () {
+        state.sending = false;
+        renderSend();
+      });
+  }
+
+  // ---- 审批 ----
+  function renderSheet() {
+    var sheet = $('sheet');
+    var pending = state.pending[0];
+    if (!pending) { sheet.classList.add('hidden'); sheet.innerHTML = ''; return; }
+    var request = pending.request || {};
+    var html = '<h3>' + esc(request.title || '需要你的确认') + '</h3>';
+    if (request.message) html += '<p>' + esc(request.message) + '</p>';
+    html += '<div class="row">';
+    if (request.method === 'confirm') {
+      html += '<button class="opt" data-answer="yes">允许</button>';
+      html += '<button class="opt deny" data-answer="no">拒绝</button>';
+    } else if (request.method === 'select') {
+      (request.options || []).forEach(function (option) {
+        html += '<button class="opt" data-value="' + esc(option) + '">' + esc(option) + '</button>';
+      });
+      html += '<button class="opt deny" data-answer="no">取消</button>';
+    } else {
+      html += '<textarea id="sheetInput" placeholder="' + esc(request.placeholder || '') + '">' + esc(request.prefill || '') + '</textarea>';
+      html += '<button class="opt" data-answer="value">提交</button>';
+      html += '<button class="opt deny" data-answer="no">取消</button>';
+    }
+    html += '</div>';
+    sheet.innerHTML = html;
+    sheet.classList.remove('hidden');
+    sheet.querySelectorAll('[data-answer],[data-value]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        var payload = { paneId: pending.paneId, id: request.id };
+        if (button.dataset.value !== undefined) payload.value = button.dataset.value;
+        else if (button.dataset.answer === 'yes') payload.confirmed = true;
+        else if (button.dataset.answer === 'no') payload.cancelled = true;
+        else payload.value = ($('sheetInput') || {}).value || '';
+        state.pending.shift();
+        renderSheet();
+        api('/api/ui', { method: 'POST', body: payload }).catch(function (error) { toast(error.message); });
+      });
+    });
+  }
+
+  // ---- 抽屉 ----
+  function openDrawer() {
+    $('drawer').classList.add('open');
+    $('scrim').classList.remove('hidden');
+    loadLibrary();
+  }
+  function closeDrawer() {
+    $('drawer').classList.remove('open');
+    $('scrim').classList.add('hidden');
+  }
+
+  $('menuBtn').addEventListener('click', openDrawer);
+  $('scrim').addEventListener('click', closeDrawer);
+  $('newBtn').addEventListener('click', openPicker);
+  $('pickScrim').addEventListener('click', hidePicker);
+  $('histSearch').addEventListener('input', function (event) {
+    state.histFilter = event.target.value || '';
+    renderHistory();
+  });
+  $('drawerBody').addEventListener('click', function (event) {
+    var pane = event.target.closest('[data-pane]');
+    if (pane) { selectPane(pane.dataset.pane); return; }
+    var hist = event.target.closest('[data-file]');
+    if (hist) openSession(hist.dataset.file, hist.dataset.cwd, hist.dataset.title, hist);
+  });
+  $('picker').addEventListener('click', function (event) {
+    var project = event.target.closest('[data-project]');
+    if (project) createChat(project.dataset.project);
+  });
+  $('logoutBtn').addEventListener('click', function () {
+    api('/api/leave', { method: 'POST' }).finally(function () {
+      if (window.__es) { window.__es.close(); window.__es = null; }
+      location.replace('/');
+    });
+  });
+
+  // 装成 App 后（Android 壳注入 window.PiStudioApp）可以从页面回到原生的地址面板
+  var NATIVE = typeof window.PiStudioApp !== 'undefined';
+  if (NATIVE) {
+    $('serverBtn').classList.remove('hidden');
+    $('loginServerBtn').classList.remove('hidden');
+  } else if (/Android/i.test(navigator.userAgent)) {
+    $('appDownload').classList.remove('hidden');
+  }
+  function openServerSettings() {
+    closeDrawer();
+    try {
+      window.PiStudioApp.openSettings();
+    } catch (error) {
+      toast('无法打开服务器设置');
+    }
+  }
+  $('serverBtn').addEventListener('click', openServerSettings);
+  $('loginServerBtn').addEventListener('click', openServerSettings);
+
+  sendBtn.addEventListener('click', send);
+  attachBtn.addEventListener('click', function () {
+    if (!state.current || state.sending) return;
+    $('fileInput').click();
+  });
+  $('fileInput').addEventListener('change', function (event) {
+    addFiles(event.target.files);
+    event.target.value = '';
+  });
+  $('attachStrip').addEventListener('click', function (event) {
+    var btn = event.target.closest('[data-remove]');
+    if (!btn) return;
+    var item = state.attachments.splice(Number(btn.dataset.remove), 1)[0];
+    if (item) URL.revokeObjectURL(item.url);
+    renderAttachments();
+  });
+  // 点消息里的图片看大图
+  logEl.addEventListener('click', function (event) {
+    var shot = event.target.closest('.shot');
+    if (!shot) return;
+    $('viewerImg').src = shot.getAttribute('src');
+    $('viewer').classList.remove('hidden');
+  });
+  $('viewer').addEventListener('click', function () {
+    $('viewer').classList.add('hidden');
+    $('viewerImg').removeAttribute('src');
+  });
+  inputEl.addEventListener('input', function () {
+    inputEl.style.height = 'auto';
+    inputEl.style.height = Math.min(inputEl.scrollHeight, 132) + 'px';
+  });
+  inputEl.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && window.matchMedia('(pointer: fine)').matches) {
+      event.preventDefault();
+      send();
+    }
+  });
+
+  // 兜底轮询：SSE 事件偶尔会被浏览器或链路吞掉，回到前台和每 12 秒各对一次账
+  setInterval(function () {
+    if (!state.device || document.hidden) return;
+    syncState().catch(function () {});
+  }, 12000);
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && state.connected) refreshCurrent();
+  });
+
+  var vv = window.visualViewport;
+  if (vv) {
+    var syncHeight = function () {
+      document.documentElement.style.setProperty('--vvh', vv.height + 'px');
+      if (vv.height > window.innerHeight - 120) logEl.scrollTop = logEl.scrollHeight;
+    };
+    vv.addEventListener('resize', syncHeight);
+    syncHeight();
+  }
+
+  // 扫码进入：URL hash 里带配对码，配对后立即清掉，避免留在历史记录里
+  (function () {
+    var match = /(?:^|[#&])p=(\d{6,8})/.exec(location.hash || '');
+    if (!match) { boot(); return; }
+    history.replaceState(null, '', location.pathname + location.search);
+    $('codeInput').value = match[1];
+    pair(match[1], false);
+})();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pi Studio</string>
+    <string name="connect_title">连接你的电脑</string>
+    <string name="connect_sub">在电脑端「设置 → 手机接入」扫描二维码，或填写地址与配对码。配对一次后这台设备会被记住。</string>
+    <string name="label_url">服务器地址</string>
+    <string name="hint_url">https://xxxx.trycloudflare.com</string>
+    <string name="label_code">配对码</string>
+    <string name="hint_code">电脑上显示的配对码</string>
+    <string name="action_connect">连接并配对</string>
+    <string name="action_scan">从相册识别二维码</string>
+    <string name="connect_foot">地址来自电脑端二维码或「手机接入」里的公开地址。二维码里的配对码会自动填好。</string>
+</resources>

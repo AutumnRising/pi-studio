@@ -1,0 +1,40 @@
+# NOTICE
+
+Pi Studio
+Copyright (c) 2026 Pi Studio contributors
+Licensed under the MIT License (see `LICENSE`).
+
+## 设计参考
+
+本项目的窗口布局、面板划分与设计变量（配色、间距、圆角、尺寸）参考了以下 MIT 许可的开源项目：
+
+- **OMP Studio** — https://github.com/the-snowpear/omp-studio
+  Copyright (c) OMP Studio contributors, MIT License.
+  参考范围：整体信息架构（活动栏 / 侧栏 / 工作台 / 右侧面板 / 底部面板）、浅色与深色主题的 token 取值、
+  面板尺寸与交互习惯。
+- **oh-my-pi** — https://github.com/the-snowpear/oh-my-pi, MIT License.
+- **pi / pi-coding-agent** — https://github.com/earendil-works/pi, MIT License.
+  本项目通过 `pi --mode rpc` 与其通信，并复用其会话、模型、技能与 MCP 配置，不包含其源代码。
+
+## 素材声明
+
+- 本项目**未使用** OMP Studio 的图标、Logo、名称、截图或其它品牌素材。
+- 界面中的 π 标识（`src/renderer/src/components/Logo.tsx`、`resources/icon.png`）为本项目自制图形；
+  渐变配色为独立选取，与 OMP Studio 的品牌资源无关。
+- 图标来自 [lucide-react](https://lucide.dev)（ISC License），通过 npm 依赖引入。
+- 字体使用系统字体栈（`-apple-system`、`Segoe UI`、`PingFang SC`、`Microsoft YaHei` 等），不内嵌第三方字体文件。
+
+## 依赖许可
+
+运行时依赖（均为宽松许可，具体版本与许可证文本见各自包内）：
+
+| 依赖 | 许可 |
+| --- | --- |
+| electron | MIT |
+| react / react-dom | MIT |
+| zustand | MIT |
+| react-markdown / remark-gfm | MIT |
+| highlight.js | BSD-3-Clause |
+| diff | BSD-3-Clause |
+| lucide-react | ISC |
+| electron-vite / vite / typescript | MIT / MIT / Apache-2.0 |

@@ -1,0 +1,1096 @@
+import { timingSafeEqual } from 'node:crypto'
+import { randomInt } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { networkInterfaces } from 'node:os'
+import { request as httpsRequest } from 'node:https'
+import { join } from 'node:path'
+import QRCode from 'qrcode'
+import type {
+  AppSettings,
+  PiRecord,
+  RemoteConfig,
+  RemoteDeviceInfo,
+  RemoteLibrary,
+  RemoteMessage,
+  RemotePaneInfo,
+  RemoteProjectInfo,
+  RemoteSessionInfo,
+  RemoteStatus,
+  RemoteUiResult,
+  SakuraAccount,
+  SakuraPanel,
+  SakuraTunnel
+} from '@shared/types'
+import type { PiManager } from '../piManager'
+import { isPathInside, piSessionsDir, userDataDir } from '../paths'
+import { DeviceStore } from './devices'
+import { normalizeRemoteMessages } from './format'
+import { RemoteImages } from './images'
+import { PaneRegistry } from './registry'
+import { RemoteServer, type RemoteImageInput } from './server'
+import { NgrokTunnel, downloadNgrok, resolveNgrok } from './ngrok'
+import {
+  SakuraFrpc,
+  bundledFrpc,
+  downloadFrpc,
+  fetchAccount,
+  fetchTunnels,
+  looksLikeToken,
+  resolveFrpc
+} from './sakura'
+import { SakuraSign } from './sakuraSign'
+import {
+  CloudflaredTunnel,
+  downloadCloudflared,
+  resolveCloudflared,
+  type DownloadProgress,
+  type TunnelState
+} from './tunnel'
+
+const CODE_TTL = 10 * 60_000
+
+/** 本机局域网 IPv4：手机与电脑同一 WiFi 时可以直接用这个地址，不依赖任何隧道 */
+function lanAddresses(): string[] {
+  const result: string[] = []
+  for (const list of Object.values(networkInterfaces())) {
+    for (const item of list ?? []) {
+      if (item.family !== 'IPv4' || item.internal) continue
+      if (item.address.startsWith('169.254.')) continue
+      result.push(item.address)
+    }
+  }
+  return result
+}
+
+interface RemoteDeps {
+  pi: PiManager
+  loadSettings: () => Promise<AppSettings>
+  saveSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>
+  send: (channel: string, payload: unknown) => void
+  listProjects: () => Promise<RemoteProjectInfo[]>
+  listSessions: () => Promise<RemoteSessionInfo[]>
+  /** 请桌面渲染进程打开已有会话，返回 paneId */
+  openSession: (input: { file: string; cwd: string; title?: string }) => Promise<RemoteUiResult>
+  /** 请桌面渲染进程在指定项目里新建对话，返回 paneId */
+  newSession: (projectId: string) => Promise<RemoteUiResult>
+}
+
+interface LiveState {
+  text: string
+  thinking: string
+  tools: { id: string; name: string }[]
+}
+
+/**
+ * 手机接入的总控：本地服务 + 配对 + 隧道 + 事件广播。
+ * 所有从手机来的动作都在这里过白名单，渲染进程与 pi 的既有路径不变。
+ */
+export class RemoteManager {
+  private server: RemoteServer
+  private tunnel: CloudflaredTunnel
+  private ngrok: NgrokTunnel
+  private sakura: SakuraFrpc
+  private sign: SakuraSign
+  private registry = new PaneRegistry()
+  private devices = new DeviceStore()
+  private config: RemoteConfig = {
+    enabled: false,
+    port: 8787,
+    tunnel: 'off',
+    tunnelToken: '',
+    fixedUrl: '',
+    customUrl: '',
+    listenLan: true,
+    cloudflaredPath: '',
+    ngrokToken: '',
+    ngrokDomain: '',
+    ngrokPath: '',
+    sakuraToken: '',
+    sakuraTunnelId: '',
+    sakuraUrl: '',
+    sakuraFrpcPath: '',
+    sakuraSignin: false,
+    sakuraSigninAt: '09:30',
+    sakuraSigninLast: 0,
+    sakuraSigninLastTry: 0,
+    sakuraSigninResult: ''
+  }
+  /** 樱花账号信息与隧道列表，只在设置页打开时刷新，避免每轮状态推送都打 API */
+  private sakuraAccount: SakuraAccount | null = null
+  private sakuraTunnels: SakuraTunnel[] = []
+  private sakuraError = ''
+  private sakuraLoaded = false
+  private code = ''
+  private codeExpiresAt = 0
+  private live = new Map<string, LiveState>()
+  private cache = new Map<string, RemoteMessage[]>()
+  private qrCache = new Map<string, string>()
+  private refreshing = new Set<string>()
+  private refreshQueue = new Set<string>()
+  private refreshTimers = new Map<string, NodeJS.Timeout>()
+  private liveTimer: NodeJS.Timeout | null = null
+  /** 手机侧刚请求过中止的 pane：用来把 pi 随后的 "Retry cancelled" 静默掉 */
+  private aborting = new Set<string>()
+  private lastError = ''
+  private libraryCache: { at: number; value: RemoteLibrary } | null = null
+  private pendingActions = new Map<string, Promise<string>>()
+  /** 固定隧道的域名是手填的，进程连上不代表域名已指向本机，顺手探一次 /health */
+  private healthProbe: { url: string; at: number; ok: boolean; detail: string } | null = null
+  private probeRetry = 0
+  private probeTimer: NodeJS.Timeout | null = null
+  /** 手机端图片落地仓库（内容寻址），消息里只带 /api/image/... 引用 */
+  private images = new RemoteImages(join(userDataDir(), 'remote-images'))
+
+  constructor(private deps: RemoteDeps) {
+    this.server = new RemoteServer({
+      verify: (token, name) => this.devices.verify(token, name),
+      pair: (code, name, clientId) => this.pair(code, name, clientId),
+      panes: () => this.panes(),
+      library: () => this.library(),
+      openSession: (input) => this.openSession(input),
+      newSession: (projectId) => this.newSession(projectId),
+      messages: (paneId) => this.messages(paneId),
+      live: (paneId) => this.liveOf(paneId),
+      prompt: (paneId, text, images) => this.prompt(paneId, text, images),
+      abort: (paneId) => this.abort(paneId),
+      respondUi: (paneId, payload) => this.respondUi(paneId, payload),
+      image: (name) => this.images.resolve(name),
+      touch: (deviceId) => this.devices.touch(deviceId)
+    })
+    this.tunnel = new CloudflaredTunnel({
+      onChange: () => {
+        void this.pushStatus()
+      }
+    })
+    this.ngrok = new NgrokTunnel({
+      onChange: () => {
+        void this.pushStatus()
+      }
+    })
+    this.sakura = new SakuraFrpc({
+      onChange: () => {
+        void this.pushStatus()
+      }
+    })
+    this.sign = new SakuraSign({
+      onChange: (status) => {
+        this.deps.send('remote:sakura', this.sakuraPanelSync(status))
+        // 签到成功后落盘，重启后界面还能显示上次结果
+        if (status.state === 'done' && status.lastAt !== this.config.sakuraSigninLast) {
+          this.config.sakuraSigninLast = status.lastAt
+          this.config.sakuraSigninResult = status.message
+          void this.deps.saveSettings({ remote: this.config })
+        }
+        // 「上次尝试」单独记一份：定时任务失败了也要能在界面上看出来它确实跑过
+        if (status.lastTryAt && status.lastTryAt !== this.config.sakuraSigninLastTry) {
+          this.config.sakuraSigninLastTry = status.lastTryAt
+          void this.deps.saveSettings({ remote: this.config })
+        }
+      }
+    })
+    this.rotateCode()
+  }
+
+  async init(): Promise<void> {
+    const settings = await this.deps.loadSettings()
+    this.config = { ...this.config, ...(settings.remote ?? {}) }
+    this.sign.setRunner(async () => {
+      await this.runScheduledCheckin()
+    })
+    this.sign.schedule(this.config.sakuraSignin, this.config.sakuraSigninAt)
+    if (this.config.enabled) await this.start()
+    if (this.config.sakuraToken) void this.refreshSakura()
+  }
+
+  private rotateCode(): void {
+    // 自动化测试用：固定配对码，避免每次启动或配对后都要从界面读取
+    this.server?.resetPairAttempts()
+    const forced = process.env.PI_STUDIO_REMOTE_CODE ?? ''
+    if (/^\d{6,8}$/u.test(forced)) {
+      this.code = forced
+      this.codeExpiresAt = Date.now() + 24 * 60 * 60_000
+      return
+    }
+    // 8 位而不是 6 位：公网端口会被扫到，多两位把暴力猜中的概率压到万分之一以下
+    this.code = String(randomInt(0, 100_000_000)).padStart(8, '0')
+    this.codeExpiresAt = Date.now() + CODE_TTL
+  }
+
+  private panes(): RemotePaneInfo[] {
+    return this.registry.list()
+  }
+
+  /** 历史会话与项目列表：只在手机打开抽屉时拉，缓存 5 秒避免反复解析 JSONL */
+  async library(): Promise<RemoteLibrary> {
+    const cached = this.libraryCache
+    if (cached && Date.now() - cached.at < 5_000) return cached.value
+    const [projects, sessions] = await Promise.all([this.deps.listProjects(), this.deps.listSessions()])
+    const value: RemoteLibrary = {
+      projects,
+      sessions: sessions.slice(0, 300).map((session) => ({
+        id: session.id,
+        file: session.file,
+        cwd: session.cwd,
+        title: session.title,
+        updatedAt: session.updatedAt,
+        messageCount: session.messageCount,
+        model: session.model,
+        preview: session.preview
+      }))
+    }
+    this.libraryCache = { at: Date.now(), value }
+    return value
+  }
+
+  /** 同一个会话/项目并发点击时合并成一次，避免桌面端启动两个 pane */
+  private runAction(key: string, task: () => Promise<RemoteUiResult>): Promise<string> {
+    const pending = this.pendingActions.get(key)
+    if (pending) return pending
+    const promise = task()
+      .then((result) => {
+        if (!result.ok) throw new Error(result.error || '桌面端拒绝了该操作')
+        if (!result.paneId) throw new Error('桌面端没有返回对话')
+        this.libraryCache = null
+        return result.paneId
+      })
+      .finally(() => {
+        this.pendingActions.delete(key)
+      })
+    this.pendingActions.set(key, promise)
+    return promise
+  }
+
+  async openSession(input: { file: string; cwd: string; title?: string }): Promise<string> {
+    // 只允许打开 pi 会话目录里真实存在的记录，避免手机把路径当参数乱传
+    if (!isPathInside(input.file, piSessionsDir()) || !input.file.toLowerCase().endsWith('.jsonl')) {
+      throw new Error('只能打开 pi 会话目录内的记录')
+    }
+    const info = await stat(input.file).catch(() => null)
+    if (!info?.isFile()) throw new Error('会话文件不存在，可能已被删除')
+    return this.runAction(`open:${input.file}`, () => this.deps.openSession(input))
+  }
+
+  async newSession(projectId: string): Promise<string> {
+    return this.runAction(`new:${projectId}`, () => this.deps.newSession(projectId))
+  }
+
+  /** 轮询模式下拿当前 pane 的流式片段，SSE 被链路缓冲时手机也能看到进度 */
+  private liveOf(paneId: string): { text: string; thinking: string; tools: { id: string; name: string }[]; streaming: boolean } {
+    const live = this.live.get(paneId) ?? { text: '', thinking: '', tools: [] }
+    return {
+      text: live.text,
+      thinking: live.thinking,
+      tools: live.tools,
+      streaming: !!this.registry.get(paneId)?.streaming
+    }
+  }
+
+  /** 当前选中的通道实例，cloudflared / ngrok / 樱花各自维护状态 */
+  private activeSnapshot(): { state: TunnelState; url: string; detail: string } {
+    if (this.config.tunnel === 'ngrok') return this.ngrok.snapshot
+    if (this.config.tunnel === 'sakura') {
+      const snap = this.sakura.snapshot
+      return { state: snap.state, url: this.sakuraUrl(), detail: snap.detail }
+    }
+    return this.tunnel.snapshot
+  }
+
+  /** 樱花隧道对外地址：手填优先，否则按选中隧道从节点域名推导 */
+  private sakuraUrl(): string {
+    const manual = this.config.sakuraUrl.trim().replace(/\/+$/u, '')
+    if (manual) return manual
+    const ids = this.config.sakuraTunnelId
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean)
+    for (const id of ids) {
+      const hit = this.sakuraTunnels.find((item) => String(item.id) === id)
+      if (hit?.url) return hit.url.replace(/\/+$/u, '')
+    }
+    return ''
+  }
+
+  private sakuraPanelSync(sign = this.sign.status): SakuraPanel {
+    const path = this.config.sakuraFrpcPath.trim() || bundledFrpc()
+    // 账号信息里的签到状态是实时查的，比网页窗口的缓存准，优先用它兜底展示
+    const account = this.sakuraAccount
+    const merged = {
+      ...sign,
+      lastAt: sign.lastAt || this.config.sakuraSigninLast,
+      lastTryAt: sign.lastTryAt || this.config.sakuraSigninLastTry,
+      message: sign.message || this.config.sakuraSigninResult,
+      ...(account
+        ? { signedToday: sign.state === 'done' ? sign.signedToday : account.signed, days: account.signDays }
+        : {})
+    }
+    return {
+      account,
+      tunnels: this.sakuraTunnels,
+      loaded: this.sakuraLoaded,
+      error: this.sakuraError,
+      sign: merged,
+      frpcReady: existsSync(path),
+      frpcPath: path
+    }
+  }
+
+  private async refreshSakura(): Promise<void> {
+    const token = this.config.sakuraToken.trim()
+    if (!looksLikeToken(token)) {
+      this.sakuraAccount = null
+      this.sakuraTunnels = []
+      this.sakuraError = token ? '访问密钥应为 16 或 32 位字母数字' : ''
+      this.sakuraLoaded = false
+      return
+    }
+    try {
+      const [account, tunnels] = await Promise.all([fetchAccount(token), fetchTunnels(token)])
+      this.sakuraAccount = account
+      this.sakuraTunnels = tunnels
+      this.sakuraError = ''
+      this.sakuraLoaded = true
+      // 选了隧道却没填地址时，把推导出来的地址写回配置，手机端扫的码才稳定
+      if (!this.config.sakuraUrl.trim()) {
+        const derived = this.sakuraUrl()
+        if (derived) {
+          this.config.sakuraUrl = derived
+          await this.deps.saveSettings({ remote: this.config }).catch(() => undefined)
+        }
+      }
+    } catch (error) {
+      this.sakuraAccount = null
+      this.sakuraTunnels = []
+      this.sakuraLoaded = false
+      this.sakuraError = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  async sakuraPanel(refresh = false): Promise<SakuraPanel> {
+    if (refresh) await this.refreshSakura()
+    return this.sakuraPanelSync()
+  }
+
+  async openSakuraLogin(): Promise<void> {
+    await this.sign.openLogin()
+  }
+
+  async sakuraCheckin(): Promise<SakuraPanel> {
+    // 不等整轮跑完：需要拖滑块时可能要好几分钟，按钮不该一直卡在「处理中」
+    // 进度靠 onChange → remote:sakura 实时推给界面
+    void this.sign.checkin({ interactive: true })
+    return this.sakuraPanel()
+  }
+
+  /** 定时签到：先用访问密钥探一次，已签到就不打扰用户、也不弹窗口 */
+  private async runScheduledCheckin(): Promise<void> {
+    if (!this.config.sakuraSignin) return
+    // 先把「上次尝试」记上：后面无论成功失败，界面都能证明定时任务确实跑过
+    this.sign.touchAttempt()
+    if (looksLikeToken(this.config.sakuraToken)) {
+      try {
+        const account = await fetchAccount(this.config.sakuraToken)
+        this.sakuraAccount = account
+        if (account.signed) {
+          // 状态与落盘都交给 onChange：state=done 时会写 sakuraSigninLast/Result
+          this.sign.markSigned(`今天已经签到过了，连续 ${account.signDays} 天`, account.signDays, account.signTraffic)
+          return
+        }
+      } catch {
+        // API 查不到就退回网页流程
+      }
+    }
+    await this.sign.checkin({ interactive: false })
+  }
+
+  async installFrpc(): Promise<{ ok: boolean; error?: string; version?: string }> {
+    const progress = (next: DownloadProgress): void => {
+      this.deps.send('remote:download', next)
+    }
+    try {
+      const result = await downloadFrpc(progress)
+      if (this.config.enabled && this.config.tunnel === 'sakura' && this.server.port) {
+        await this.sakura.stop()
+        await this.startTunnel()
+      }
+      return { ok: true, version: result.version }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      progress({ active: false, source: '', received: 0, total: 0, speed: 0, error: message })
+      return { ok: false, error: message }
+    }
+  }
+
+  private async baseUrl(): Promise<string> {
+    const custom = this.config.customUrl.trim().replace(/\/+$/u, '')
+    if (this.config.tunnel === 'custom' && custom) return custom
+    const tunnel = this.activeSnapshot()
+    if (this.config.tunnel !== 'off' && this.config.tunnel !== 'custom' && tunnel.state === 'online' && tunnel.url) {
+      return tunnel.url
+    }
+    // 没有公网通道也没关系：同一 WiFi 下局域网地址同样可以扫码
+    const port = this.server.port
+    if (port && this.config.listenLan) {
+      const [first] = lanAddresses()
+      if (first) return `http://${first}:${port}`
+    }
+    return ''
+  }
+
+  private async qrFor(url: string): Promise<string> {
+    if (!url) return ''
+    const cached = this.qrCache.get(url)
+    if (cached) return cached
+    const data = await QRCode.toDataURL(url, {
+      margin: 1,
+      width: 360,
+      color: { dark: '#1f2430', light: '#ffffff' }
+    }).catch(() => '')
+    if (data) {
+      this.qrCache.clear()
+      this.qrCache.set(url, data)
+    }
+    return data
+  }
+
+  private statusSync(state?: TunnelState, url?: string, detail?: string): RemoteStatus {
+    const port = this.server.port
+    const localUrl = port ? `http://127.0.0.1:${port}` : ''
+    const tunnel = this.activeSnapshot()
+    const custom = this.config.customUrl.trim().replace(/\/+$/u, '')
+    const publicUrl = this.config.tunnel === 'custom' ? custom : (state ?? tunnel.state) === 'online' ? url || tunnel.url : ''
+    // 手动反代由外部维持，配了地址就视为可用
+    const tunnelState: TunnelState =
+      this.config.tunnel === 'custom' ? (custom ? 'online' : 'off') : (state ?? tunnel.state)
+    const lanUrls = port && this.config.listenLan ? lanAddresses().map((ip) => `http://${ip}:${port}`) : []
+    let tunnelDetail = detail ?? tunnel.detail
+    if (this.config.tunnel === 'custom') {
+      tunnelDetail = custom ? '由外部反向代理转发到本机端口' : '填入反代地址后即可扫码'
+    } else if (this.config.tunnel === 'named' && !this.config.fixedUrl.trim()) {
+      tunnelDetail = '固定隧道需要先填 Cloudflare 上的对外域名'
+    } else if (this.config.tunnel === 'ngrok' && (!this.config.ngrokDomain.trim() || !this.config.ngrokToken.trim())) {
+      tunnelDetail = 'ngrok 需要填固定域名与 authtoken'
+    } else if (this.config.tunnel === 'sakura' && !looksLikeToken(this.config.sakuraToken)) {
+      tunnelDetail = '樱花 frp 需要先填访问密钥（16 或 32 位）'
+    } else if (this.config.tunnel === 'sakura' && !this.config.sakuraTunnelId.trim()) {
+      tunnelDetail = '樱花 frp 需要先选一条要托管的隧道'
+    }
+    return {
+      enabled: this.config.enabled,
+      port,
+      localUrl,
+      lanUrls,
+      publicUrl,
+      tunnel: this.config.tunnel,
+      tunnelState,
+      tunnelDetail,
+      pairingCode: this.config.enabled ? this.code : '',
+      pairingExpiresAt: this.codeExpiresAt,
+      devices: this.devices.list(),
+      config: { ...this.config },
+      qr: '',
+      ...(this.lastError ? { error: this.lastError } : {})
+    }
+  }
+
+  /**
+   * 从公网拉一次 /health，确认固定域名真的转到了本机。
+   * HTTPS 走 Cloudflare 边缘，DNS 或 Public Hostname 没配好时这里会失败，
+   * 比只在界面上显示「已就绪」有用得多。
+   */
+  /** /health 只回 {"ok":true}，别再依赖应用名做指纹 */
+  private static healthOk(body: string): boolean {
+    try {
+      return (JSON.parse(body) as { ok?: boolean }).ok === true
+    } catch {
+      return false
+    }
+  }
+
+  /** 证书不在信任链里时 fetch 只会抛 "fetch failed"，真正的错误码藏在 cause 里 */
+  private static certFailure(error: unknown): boolean {
+    let cursor: unknown = error
+    for (let depth = 0; depth < 4 && cursor; depth += 1) {
+      const node = cursor as { code?: string; message?: string; cause?: unknown }
+      if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|DEPTH_ZERO|ERR_TLS/iu.test(`${node.code ?? ''} ${node.message ?? ''}`)) {
+        return true
+      }
+      cursor = node.cause
+    }
+    return false
+  }
+
+  /** 自签证书场景下放弃校验再读一次 /health，用来区分「隧道坏了」和「证书没被信任」 */
+  private insecureHealth(url: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      let target: URL
+      try {
+        target = new URL(`${url}/health`)
+      } catch {
+        resolve(false)
+        return
+      }
+      const req = httpsRequest(
+        {
+          hostname: target.hostname,
+          port: target.port || 443,
+          path: `${target.pathname}${target.search}`,
+          method: 'GET',
+          rejectUnauthorized: false,
+          timeout: 8000,
+          headers: { host: target.host }
+        },
+        (res) => {
+          let body = ''
+          res.setEncoding('utf8')
+          res.on('data', (chunk: string) => {
+            body += chunk
+          })
+          res.on('end', () => resolve(RemoteManager.healthOk(body)))
+        }
+      )
+      req.on('error', () => resolve(false))
+      req.on('timeout', () => {
+        req.destroy()
+        resolve(false)
+      })
+      req.end()
+    })
+  }
+
+  private async probeFixedUrl(url: string, retry = true): Promise<{ ok: boolean; detail: string }> {
+    const cached = this.healthProbe
+    if (cached && cached.url === url && Date.now() - cached.at < 15_000) return cached
+    let ok = false
+    let detail = ''
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 8000)
+    try {
+      const response = await fetch(`${url}/health`, { signal: controller.signal })
+      const body = await response.text()
+      ok = response.ok && RemoteManager.healthOk(body)
+      if (!ok) detail = `域名能连上，但返回的不是 Pi Studio（HTTP ${response.status}）`
+    } catch (error) {
+      if (RemoteManager.certFailure(error) && (await this.insecureHealth(url))) {
+        // 自签证书：TLS 校验过不去，但隧道本身是通的
+        ok = true
+      } else {
+        detail = `从公网打开 ${url} 失败：${error instanceof Error ? error.message : String(error)}`
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+    this.healthProbe = { url, at: Date.now(), ok, detail }
+    if (ok) {
+      this.probeRetry = 0
+    } else if (retry && this.probeRetry < 3 && !this.probeTimer) {
+      // DNS 与证书生效通常要几十秒，失败后自动再试几次
+      this.probeRetry += 1
+      this.probeTimer = setTimeout(() => {
+        this.probeTimer = null
+        this.healthProbe = null
+        void this.pushStatus()
+      }, 20_000)
+    }
+    return this.healthProbe
+  }
+
+  /** 带二维码的完整状态，供设置页与 IPC 使用 */
+  async status(): Promise<RemoteStatus> {
+    const base = this.statusSync()
+    // 樱花隧道由 frpc 自己维持，进程活着不代表地址真的通，同样回探一次
+    if (this.config.tunnel === 'sakura' && base.tunnelState === 'online' && base.publicUrl) {
+      const probe = await this.probeFixedUrl(base.publicUrl)
+      if (probe.ok) {
+        base.tunnelDetail = '樱花隧道已连接，地址访问正常'
+      } else if (/certificate|self.signed|SSL|TLS|证书/iu.test(probe.detail)) {
+        // 自动 HTTPS 默认是自签证书，浏览器第一次会拦一下，这不算隧道坏
+        base.tunnelDetail = '樱花隧道已连接（自签证书，浏览器首次打开需点「继续访问」）'
+      } else {
+        base.tunnelDetail = probe.detail
+      }
+    }
+    const manual = this.config.tunnel === 'named' || this.config.tunnel === 'ngrok' || this.config.tunnel === 'custom'
+    if (manual && base.tunnelState === 'online' && base.publicUrl) {
+      // 手动地址（樱花 frp / Tailscale）只填了地址不代表隧道真的通，从本机回探一次 /health
+      const probe = await this.probeFixedUrl(base.publicUrl, this.config.tunnel !== 'custom')
+      if (probe.ok) {
+        const label =
+          this.config.tunnel === 'ngrok' ? 'ngrok 隧道' : this.config.tunnel === 'custom' ? '外部隧道' : '固定隧道'
+        base.tunnelDetail = `${label}已连接，地址访问正常`
+      } else {
+        base.tunnelDetail = probe.detail
+        // 地址连不上就别硬说「已就绪」，否则用户会以为能扫码
+        if (this.config.tunnel === 'custom') base.tunnelState = 'error'
+      }
+    }
+    const baseUrl = await this.baseUrl()
+    const target = baseUrl ? `${baseUrl}/#p=${this.code}` : ''
+    return { ...base, qr: await this.qrFor(target) }
+  }
+
+  private async pushStatus(): Promise<void> {
+    this.deps.send('remote:status', await this.status())
+  }
+
+  /** 四种通道各有各的二进制与进程，启动前先停掉其它几个 */
+  private async startTunnel(): Promise<void> {
+    if (this.config.tunnel === 'sakura') {
+      this.tunnel.stop()
+      this.ngrok.stop()
+      const ids = this.config.sakuraTunnelId
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
+      // 还没填密钥或没选隧道时保持 off，让 statusSync 给出引导文案而不是报错
+      if (!looksLikeToken(this.config.sakuraToken) || ids.length === 0) {
+        await this.sakura.stop()
+        return
+      }
+      const bin = await resolveFrpc(this.config.sakuraFrpcPath)
+      await this.sakura.start(bin, this.config.sakuraToken, ids)
+      return
+    }
+    await this.sakura.stop()
+    if (this.config.tunnel === 'ngrok') {
+      this.tunnel.stop()
+      const bin = await resolveNgrok(this.config.ngrokPath)
+      await this.ngrok.start(this.server.port, bin, {
+        token: this.config.ngrokToken,
+        domain: this.config.ngrokDomain
+      })
+      return
+    }
+    this.ngrok.stop()
+    if (this.config.tunnel !== 'cloudflared' && this.config.tunnel !== 'named') {
+      this.tunnel.stop()
+      return
+    }
+    const bin = await resolveCloudflared(this.config.cloudflaredPath)
+    await this.tunnel.start(this.server.port, bin, {
+      named: this.config.tunnel === 'named',
+      token: this.config.tunnelToken,
+      url: this.config.fixedUrl
+    })
+  }
+
+  async start(): Promise<RemoteStatus> {
+    this.lastError = ''
+    if (!this.config.enabled) {
+      this.config.enabled = true
+      await this.deps.saveSettings({ remote: this.config })
+    }
+    if (!this.server.port) {
+      try {
+        await this.server.start(this.config.port || 0, this.config.listenLan ? '0.0.0.0' : '127.0.0.1')
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.lastError = `端口 ${this.config.port} 不可用：${message}`
+        this.config.enabled = false
+        await this.deps.saveSettings({ remote: this.config })
+        const status = await this.status()
+        this.deps.send('remote:status', status)
+        return status
+      }
+    }
+    await this.startTunnel()
+    const status = await this.status()
+    this.deps.send('remote:status', status)
+    return status
+  }
+
+  async stop(): Promise<RemoteStatus> {
+    this.tunnel.stop()
+    this.ngrok.stop()
+    await this.sakura.stop()
+    await this.server.stop()
+    this.live.clear()
+    this.cache.clear()
+    this.healthProbe = null
+    this.probeRetry = 0
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer)
+      this.probeTimer = null
+    }
+    const status = await this.status()
+    this.deps.send('remote:status', status)
+    return status
+  }
+
+  async update(patch: Partial<RemoteConfig>): Promise<RemoteStatus> {
+    const next: RemoteConfig = { ...this.config, ...patch }
+    const restart =
+      next.enabled !== this.config.enabled ||
+      next.port !== this.config.port ||
+      next.tunnel !== this.config.tunnel ||
+      next.tunnelToken !== this.config.tunnelToken ||
+      next.fixedUrl !== this.config.fixedUrl ||
+      next.customUrl !== this.config.customUrl ||
+      next.listenLan !== this.config.listenLan ||
+      next.cloudflaredPath !== this.config.cloudflaredPath ||
+      next.ngrokToken !== this.config.ngrokToken ||
+      next.ngrokDomain !== this.config.ngrokDomain ||
+      next.ngrokPath !== this.config.ngrokPath ||
+      next.sakuraToken !== this.config.sakuraToken ||
+      next.sakuraTunnelId !== this.config.sakuraTunnelId ||
+      next.sakuraUrl !== this.config.sakuraUrl ||
+      next.sakuraFrpcPath !== this.config.sakuraFrpcPath
+    const sakuraChanged =
+      next.sakuraToken !== this.config.sakuraToken || next.sakuraTunnelId !== this.config.sakuraTunnelId
+    const signChanged =
+      next.sakuraSignin !== this.config.sakuraSignin || next.sakuraSigninAt !== this.config.sakuraSigninAt
+    this.config = next
+    await this.deps.saveSettings({ remote: next })
+    // 签到开关与时间不触发隧道重启，单独交给调度器
+    if (signChanged) this.sign.schedule(next.sakuraSignin, next.sakuraSigninAt)
+    if (next.enabled && sakuraChanged && next.sakuraToken) void this.refreshSakura()
+    if (!next.enabled) {
+      await this.stop()
+    } else if (restart || !this.server.port) {
+      // server.port 为空说明服务被停过，只改配置不会自动拉起，这里一并恢复
+      await this.stop()
+      await this.start()
+    }
+    const status = await this.status()
+    this.deps.send('remote:status', status)
+    return status
+  }
+
+  async rotateCodeNow(): Promise<RemoteStatus> {
+    this.rotateCode()
+    const status = await this.status()
+    this.deps.send('remote:status', status)
+    return status
+  }
+
+  async revoke(deviceId: string): Promise<RemoteStatus> {
+    await this.devices.revoke(deviceId)
+    this.server.closeDevice(deviceId)
+    const status = await this.status()
+    this.deps.send('remote:status', status)
+    return status
+  }
+
+  async revokeAll(): Promise<RemoteStatus> {
+    await this.devices.revokeAll()
+    for (const device of this.devices.list()) this.server.closeDevice(device.id)
+    const status = await this.status()
+    this.deps.send('remote:status', status)
+    return status
+  }
+
+  async installTunnel(): Promise<{ ok: boolean; error?: string; source?: string }> {
+    const progress = (next: DownloadProgress): void => {
+      this.deps.send('remote:download', next)
+    }
+    try {
+      const result = await downloadCloudflared(progress)
+      if (this.config.enabled && this.server.port) {
+        this.tunnel.stop()
+        this.ngrok.stop()
+        await this.startTunnel()
+      }
+      return { ok: true, source: result.source }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      progress({ active: false, source: '', received: 0, total: 0, speed: 0, error: message })
+      return { ok: false, error: message }
+    }
+  }
+
+  async installNgrok(): Promise<{ ok: boolean; error?: string; source?: string }> {
+    const progress = (next: DownloadProgress): void => {
+      this.deps.send('remote:download', next)
+    }
+    try {
+      const result = await downloadNgrok(progress)
+      if (this.config.enabled && this.server.port) {
+        this.tunnel.stop()
+        this.ngrok.stop()
+        await this.startTunnel()
+      }
+      return { ok: true, source: result.source }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      progress({ active: false, source: '', received: 0, total: 0, speed: 0, error: message })
+      return { ok: false, error: message }
+    }
+  }
+
+  // ---- 由主进程转发进来的 pi 生命周期 ----
+
+  registerPane(paneId: string, input: { cwd: string; sessionFile?: string; model?: string; title?: string }): void {
+    this.registry.add(paneId, input)
+    void this.pushPane(paneId)
+    void this.deps.pi
+      .command(paneId, { type: 'get_state' }, 10_000)
+      .then((response) => {
+        const name = response?.data?.sessionName
+        if (typeof name === 'string' && name.trim()) {
+          this.registry.patch(paneId, { title: name.trim() })
+          void this.pushPane(paneId)
+        }
+      })
+      .catch(() => undefined)
+  }
+
+  unregisterPane(paneId: string): void {
+    this.registry.remove(paneId)
+    this.cache.delete(paneId)
+    this.live.delete(paneId)
+    this.server.broadcast('pane-removed', { paneId })
+  }
+
+  private async pushPane(paneId: string): Promise<void> {
+    const meta = this.registry.get(paneId)
+    if (!meta) return
+    this.server.broadcast('pane', {
+      pane: {
+        id: meta.id,
+        title: meta.title,
+        projectName: meta.projectName,
+        projectPath: meta.projectPath,
+        status: meta.status,
+        streaming: meta.streaming,
+        model: meta.model,
+        updatedAt: meta.updatedAt
+      }
+    })
+  }
+
+  onPiEvent(paneId: string, event: PiRecord): void {
+    const type = String(event?.type ?? '')
+    if (!this.registry.get(paneId)) return
+
+    if (type === 'message_start' && event.message?.role === 'assistant') {
+      this.live.set(paneId, { text: '', thinking: '', tools: [] })
+      this.registry.patch(paneId, { streaming: true, status: 'thinking' })
+      void this.pushPane(paneId)
+      this.server.broadcast('live', { paneId, text: '', thinking: '', tools: [], streaming: true })
+      return
+    }
+
+    if (type === 'message_update') {
+      const update = event.assistantMessageEvent
+      const live = this.live.get(paneId) ?? { text: '', thinking: '', tools: [] }
+      if (update?.type === 'text_delta') live.text += String(update.delta ?? '')
+      else if (update?.type === 'thinking_delta') live.thinking += String(update.delta ?? '')
+      else if (update?.type === 'toolcall_end' && update.toolCall) {
+        const call = update.toolCall
+        if (!live.tools.some((item) => item.id === call.id)) {
+          live.tools.push({ id: String(call.id ?? ''), name: String(call.name ?? 'tool') })
+        }
+      } else {
+        return
+      }
+      this.live.set(paneId, live)
+      this.registry.patch(paneId, { streaming: true, status: 'streaming' })
+      this.scheduleLive(paneId)
+      return
+    }
+
+    if (type === 'message_end' && event.message?.role === 'assistant') {
+      this.scheduleMessages(paneId, 120)
+      this.registry.patch(paneId, { status: 'thinking' })
+      void this.pushPane(paneId)
+      return
+    }
+
+    if (type === 'turn_end') {
+      // 只是一个助手回合结束：后面可能还有工具执行、下一次 turn，或退避重试。
+      // 这里若清掉 streaming，手机端就会在「工具跑很久」「正在重试」时失去停止入口，
+      // 而这两段恰恰最需要打断。整轮收尾只认 agent_settled。
+      this.live.delete(paneId)
+      this.registry.patch(paneId, { status: 'thinking' })
+      this.scheduleMessages(paneId, 200)
+      this.server.broadcast('live', { paneId, text: '', thinking: '', tools: [], streaming: true })
+      void this.pushPane(paneId)
+      return
+    }
+
+    if (type === 'agent_settled') {
+      const aborted = this.aborting.delete(paneId)
+      this.live.delete(paneId)
+      this.registry.patch(paneId, { streaming: false, status: 'idle' })
+      this.scheduleMessages(paneId, 200)
+      this.server.broadcast('live', { paneId, text: '', thinking: '', tools: [], streaming: false })
+      if (aborted) this.server.broadcast('notice', { paneId, kind: 'info', message: '已停止生成' })
+      void this.pushPane(paneId)
+      return
+    }
+
+    if (type === 'session_info_changed' && event.name) {
+      this.registry.patch(paneId, { title: String(event.name) })
+      void this.pushPane(paneId)
+      return
+    }
+
+    if (type === 'auto_retry_start') {
+      // 模型侧失败后 pi 会退避重试几次。这期间必须保持 streaming=true，
+      // 手机端才有「停止」可点（用户往往正是这时想放弃这次请求）。
+      // 只报「第几次重试」：手机上是系统 Toast，两行就省略号了，具体报错留在电脑端。
+      const attempt = Number(event.attempt ?? 1)
+      const max = Number(event.maxAttempts ?? 0)
+      const where = max > 1 ? `第 ${attempt}/${max} 次` : ''
+      this.registry.patch(paneId, { streaming: true, status: 'thinking' })
+      void this.pushPane(paneId)
+      this.server.broadcast('notice', {
+        paneId,
+        kind: 'error',
+        message: where ? `模型没连上，正在重试（${where}）` : '模型没连上，正在重试'
+      })
+      return
+    }
+
+    if (type === 'auto_retry_end' && event.success === false) {
+      // 用户主动中止时 pi 也会发 success:false（finalError 是 "Retry cancelled"），
+      // 那不是故障，别把「Retry cancelled」当红色报错推给手机。
+      if (this.aborting.has(paneId)) return
+      this.server.broadcast('notice', { paneId, kind: 'error', message: String(event.finalError ?? '请求失败') })
+      return
+    }
+
+    if (type === 'process_exit') {
+      this.aborting.delete(paneId)
+      this.live.delete(paneId)
+      this.registry.patch(paneId, { streaming: false, status: 'error' })
+      this.server.broadcast('notice', { paneId, kind: 'error', message: '电脑上的 pi 进程已退出' })
+      void this.pushPane(paneId)
+    }
+  }
+
+  onUiRequest(paneId: string, request: PiRecord): void {
+    if (!this.registry.get(paneId)) return
+    const method = String(request?.method ?? '')
+    if (method === 'notify') {
+      this.server.broadcast('notice', { paneId, kind: request.notifyType ?? 'info', message: String(request.message ?? '') })
+      return
+    }
+    if (!['confirm', 'select', 'input', 'editor'].includes(method)) return
+    this.server.broadcast('ui', {
+      paneId,
+      request: {
+        id: request.id,
+        method,
+        title: request.title,
+        message: request.message,
+        options: request.options,
+        placeholder: request.placeholder,
+        prefill: request.prefill
+      }
+    })
+  }
+
+  private scheduleLive(paneId: string): void {
+    if (this.liveTimer) return
+    this.liveTimer = setTimeout(() => {
+      this.liveTimer = null
+      for (const [id, live] of this.live) {
+        this.server.broadcast('live', { paneId: id, text: live.text, thinking: live.thinking, tools: live.tools, streaming: true })
+      }
+    }, 150)
+  }
+
+  private scheduleMessages(paneId: string, delay: number): void {
+    const existing = this.refreshTimers.get(paneId)
+    if (existing) clearTimeout(existing)
+    this.refreshTimers.set(
+      paneId,
+      setTimeout(() => {
+        this.refreshTimers.delete(paneId)
+        void this.refreshMessages(paneId)
+      }, delay)
+    )
+  }
+
+  private async refreshMessages(paneId: string): Promise<void> {
+    if (this.refreshing.has(paneId)) {
+      this.refreshQueue.add(paneId)
+      return
+    }
+    this.refreshing.add(paneId)
+    try {
+      const messages = await this.fetchMessages(paneId)
+      this.cache.set(paneId, messages)
+      this.server.broadcast('messages', { paneId, messages })
+    } catch {
+      // 会话可能正在切换，下一次事件会补上
+    } finally {
+      this.refreshing.delete(paneId)
+      if (this.refreshQueue.delete(paneId)) void this.refreshMessages(paneId)
+    }
+  }
+
+  private async fetchMessages(paneId: string): Promise<RemoteMessage[]> {
+    if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
+    const response = await this.deps.pi.command(paneId, { type: 'get_messages' }, 20_000)
+    if (response && response.success === false) throw new Error(String(response.error ?? '读取消息失败'))
+    return normalizeRemoteMessages(response?.data?.messages ?? [], (data, mimeType) =>
+      this.images.save(data, mimeType)
+    )
+  }
+
+  private async messages(paneId: string): Promise<RemoteMessage[]> {
+    const cached = this.cache.get(paneId)
+    if (cached) return cached
+    const messages = await this.fetchMessages(paneId)
+    this.cache.set(paneId, messages)
+    return messages
+  }
+
+  private async prompt(paneId: string, text: string, images: RemoteImageInput[] = []): Promise<void> {
+    if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
+    const command: PiRecord = { type: 'prompt', message: text }
+    if (images.length) command.images = images
+    // 带图时 pi 要先按模型限制缩放，给足时间
+    const response = await this.deps.pi.command(paneId, command, images.length ? 90_000 : 30_000)
+    if (response && response.success === false) throw new Error(String(response.error ?? 'pi 拒绝了该消息'))
+    this.registry.patch(paneId, { streaming: true, status: 'thinking' })
+    void this.pushPane(paneId)
+  }
+
+  private async abort(paneId: string): Promise<void> {
+    if (!this.registry.get(paneId)) return
+    this.aborting.add(paneId)
+    // 兜底：万一 pi 没在 10 秒内收敛（命令丢了、进程卡住），把标记清掉，
+    // 否则后续真实的失败会被当成「用户中止」而静默。
+    setTimeout(() => this.aborting.delete(paneId), 10_000)
+    // pi 的 abort 会打断进行中的流和退避重试，并等 agent 真正 idle 才返回；
+    // 收尾（streaming=false）由 agent_settled 完成。这里**不要**再 patch 状态：
+    // 命令返回时 agent_settled 往往已经先到，补一次「生成中」会把界面重新点亮。
+    await this.deps.pi.command(paneId, { type: 'abort' }, 10_000).catch(() => undefined)
+  }
+
+  private respondUi(paneId: string, payload: PiRecord): void {
+    if (!this.registry.get(paneId)) return
+    this.deps.pi.respondUi(paneId, payload)
+  }
+
+  private async pair(
+    code: string,
+    name: string,
+    clientId?: string
+  ): Promise<{ device: RemoteDeviceInfo; token: string } | null> {
+    if (!this.config.enabled) return null
+    if (Date.now() > this.codeExpiresAt) return null
+    const expected = Buffer.from(this.code)
+    const actual = Buffer.from(code)
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null
+    const created = await this.devices.create(name, clientId)
+    this.rotateCode()
+    void this.pushStatus()
+    return created
+  }
+
+  async dispose(): Promise<void> {
+    this.tunnel.stop()
+    this.ngrok.stop()
+    await this.sakura.stop()
+    this.sign.dispose()
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer)
+      this.probeTimer = null
+    }
+    await this.server.stop()
+  }
+}
