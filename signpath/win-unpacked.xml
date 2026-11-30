@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath 工件配置：第一轮签名（应用主程序）
+
+  对应工作流步骤「签名主程序」，artifact-configuration-slug 填 win-unpacked。
+  输入是 dist/win-unpacked 目录打成的 zip，文件位于 zip 根目录。
+
+  只签我们自己的 Pi Studio.exe。同目录下的 Electron 运行时
+  （ffmpeg.dll、dxcompiler.dll、resources/elevate.exe 等）是第三方组件，
+  不属于本项目产物，不能拿基金会的证书去签。
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="Pi Studio.exe">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

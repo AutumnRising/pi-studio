@@ -1,7 +1,7 @@
 # Pi Studio 代码地图（PROJECT_FILES.md）
 
 本文档逐一说明仓库内每个源码文件的职责、对外接口与关联模块，用于交接和快速定位改动点。
-配套阅读：`README.md`（功能与运行方式）、`NOTICE`（开源许可与素材声明）、`docs/sakura-signin.md`（樱花每日签到的设计、调度与排障）。
+配套阅读：`README.md`（功能与运行方式）、`NOTICE`（开源许可与素材声明）、`docs/sakura-signin.md`（樱花每日签到的设计、调度与排障）、`docs/code-signing.md`（免费代码签名的申请与发布流水线）。
 
 ---
 
@@ -38,6 +38,10 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 | `build/icon.ico` | 打包用 9 档尺寸图标（16–256），由 `scripts/make-icon.py` 从 `resources/icon.png` 生成 | electron-builder `win.icon` |
 | `scripts/make-icon.py` | 生成多尺寸 ico（Pillow LANCZOS）；改源图后必须重跑，否则安装包图标发糊 | `resources/icon.png` |
 | `scripts/build-apk.mjs` | 构建手机端 APK（aapt2 → javac → d8 → 补 dex → zipalign → apksigner），产物写 `dist-android/` 并同步 `resources/` | `android/`、JDK、Android SDK |
+| `.github/workflows/release-windows.yml` | 发布流水线：`npm ci` → 类型检查 → 构建 → 解包 → **第一轮签名主程序** → `--prepackaged` 重新封装安装器 → **第二轮签名外壳** → 推 tag 时发 Release。未签名产物绝不进 Release | `signpath/*.xml`、SignPath Action、`softprops/action-gh-release` |
+| `signpath/win-unpacked.xml` | 第一轮工件配置：只签 `Pi Studio.exe`，不碰 Electron 的 dll 与 `elevate.exe` | SignPath 后台同名 Slug |
+| `signpath/installers.xml` | 第二轮工件配置：通配符匹配 Setup 与 Portable 两个外壳 | 同上 |
+| `resources/pi-studio-remote.apk` | 手机端成品安装包（366 KB），随仓库分发；`/app.apk` 路由读它，缺失时返回 404 | `scripts/build-apk.mjs`、`src/main/remote/server.ts` |
 
 ---
 

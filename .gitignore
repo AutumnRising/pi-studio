@@ -21,9 +21,16 @@ Thumbs.db
 test-ud/
 test-project/
 
-# Android 构建产物（npm run android 会重新生成）
+# Android 构建产物（npm run android 会重新生成；签名密钥绝不入库）
 android/build/
 android/libs/
 android/keystore/
 dist-android/
-resources/pi-studio-remote.apk
+
+# 发布流水线的中间产物
+dist-final/
+dist-prepack/
+signed-app/
+signed-installers/
+win-unpacked.zip
+installers.zip
