@@ -196,13 +196,13 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 几个必须知道的点：
 
 - **数据目录固定**：安装版与开发版共用 `%APPDATA%/pi-studio`。主进程在拿单实例锁之前把 userData 固定回 `pi-studio`，否则 productName 变成「Pi Studio」会让老配置、会话记录、手机配对全部"消失"。传 `--user-data-dir` 时不干预（自动化测试用）。
-- **代码签名**：发布包走 SignPath Foundation 的免费开源计划，由 `.github/workflows/release-windows.yml` 在 GitHub Actions 上构建并做两轮签名（先签主程序，再签安装器外壳）。**本地 `npm run dist` 出的包是未签名的，只用于自测**，对外发布请推 `v*` 标签。申请与配置步骤见 `docs/code-signing.md`。
+- **代码签名**：**当前未签名**，自用不受影响——首次运行点「更多信息 → 仍要运行」即可；开了智能应用控制（SAC）的机器需要临时关掉 SAC 才能启动。将来若要对外分发，SignPath Foundation 的免费方案已经接好（`.github/workflows/release-windows.yml` 会做两轮签名），但**默认关闭**：配好密钥后把仓库变量 `SIGN_ENABLED` 设为 `true` 才生效。见 `docs/code-signing.md`。
 - **依赖划分**：只有 `qrcode` 留在 `dependencies`（主进程被 externalize），其余前端库都在 `devDependencies`，由 vite 打进渲染包。放错会让 `app.asar` 从 3.8 MB 涨到 42 MB。
 - **图标**：`build/icon.ico` 是 9 档尺寸的成品，改了 `resources/icon.png` 后要重跑 `python scripts/make-icon.py`。
 - **手机端 APK**：`resources/pi-studio-remote.apk` 由 `npm run android` 生成，已入库（366 KB），CI 才能打出带「下载手机 App」入口的安装包。重新构建会改写这个文件，提交时留意 diff。`android/keystore/` 是签名密钥，**不进仓库**，换机器构建前要先拷回去。
 - 目前只出 Windows x64（`electronLanguages` 裁到 `zh-CN` / `en-US`）；macOS / Linux 需在对应系统上执行 `electron-builder --mac` / `--linux`。
 
-对外发布只需推标签，构建、签名、发 Release 都在 CI 完成：
+对外发布只需推标签，构建与发 Release 都在 CI 完成（签名默认关闭）：
 
 ```bash
 git tag v0.1.0

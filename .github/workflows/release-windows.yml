@@ -1,8 +1,8 @@
 name: Windows Release
 
 # 触发方式
-#   1. 推送 v* 标签：构建 → 签名 → 发布 GitHub Release（缺少签名配置会直接失败）
-#   2. 手动运行：默认只构建不签名，用来验证 CI；勾选 sign 才走完整签名流程
+#   1. 推送 v* 标签：构建 → 发布 GitHub Release（默认不签名）
+#   2. 手动运行：默认只构建并上传 artifact；勾选 sign 可临时试签一次
 on:
   push:
     tags:
@@ -23,8 +23,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # 标签推送一律签名；手动运行看开关。未签名产物绝不发布到 Release。
-  DO_SIGN: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.sign == true) }}
+  # 签名默认关闭：自用发布不需要签名，也不该因为没配密钥就把发版打挂。
+  # 拿到 SignPath 资格后，把仓库变量 SIGN_ENABLED 设为 'true'，推标签即自动签名；
+  # 想先试一次就在手动运行里勾 sign，不必改这个变量。
+  DO_SIGN: ${{ vars.SIGN_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.sign == true) }}
   # 阻止 electron-builder 在本机证书库里自动找证书
   CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
@@ -174,9 +176,9 @@ jobs:
             "$($_.Name) -> $($sig.SignerCertificate.Subject)"
           }
 
-      # 只有"标签推送 + 确实签过名"才发布，避免把未签名包发出去
+      # 推标签即发布。若 DO_SIGN 开启但签名失败，job 早在此前中断，不会发出未签名包。
       - name: 发布到 GitHub Releases
-        if: startsWith(github.ref, 'refs/tags/v') && env.DO_SIGN == 'true'
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: release/*.exe
