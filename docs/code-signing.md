@@ -23,7 +23,7 @@ SignPath Foundation 为开源项目免费签发 OV 级代码签名证书，私�
 | 条件 | 本项目现状 |
 | --- | --- |
 | OSI 认可的开源许可 | MIT，`LICENSE` 已在仓库根目录 |
-| 公开可访问的仓库 | **待推送**（目前只有本地 git） |
+| 公开可访问的仓库 | 已公开：<https://github.com/AutumnRising/pi-studio> |
 | 活跃维护 | 是，有版本号、README、截图 |
 | 可复现的 CI 构建 | 已写 `.github/workflows/release-windows.yml` |
 | 公开下载页 | GitHub Releases 即可 |
@@ -34,26 +34,33 @@ SignPath Foundation 为开源项目免费签发 OV 级代码签名证书，私�
 
 ## 2. 申请流程
 
-### 2.1 先把仓库推上去
+### 2.1 仓库已经推上去了
+
+代码在 <https://github.com/AutumnRising/pi-studio>，`main` 分支就是本地历史，没有重建。
+
+**这台机器推不了 HTTPS**：`github.com` 被 DNS 投毒（解析到 `57.155.223.240`），443 连不通，而 `ssh.github.com:443` 正常。所以 remote 走 SSH：
 
 ```bash
-# 在 GitHub 上建一个空仓库（不要初始化 README），然后：
-cd E:/GPI
-git remote add origin https://github.com/<你的账号>/pi-studio.git
-git push -u origin main
+git remote -v
+# origin  git@github.com:AutumnRising/pi-studio.git
+
+# 仓库内已写入 core.sshCommand，直接用即可
+git push origin main
 ```
 
-推到公开仓库前，确认这三件事：
+私钥在 `E:/GPI-ssh/id_ed25519`（非 repo 目录），配置 `E:/GPI-ssh/config` 把 `github.com` 指到 `ssh.github.com:443`。认证方式是**只读写在 pi-studio 这一个仓库**的部署密钥，不涉及账号级别的密钥。密钥标题是 `pi-studio push (workbuddy)`，在仓库 Settings → Deploy keys 里可以随时删除（删了就推不了，需要重新生成）。
 
-1. **没有凭据**：仓库里不该出现访问密钥、token、密码。已扫描过，`.workbuddy/`、`.env`、`android/keystore/` 都在忽略列表里。
-2. **没有个人隐私截图**：`docs/*.png` 已抽查，只有本地 `127.0.0.1` 地址与打码的密钥字段。
-3. **手机端 APK**：`resources/pi-studio-remote.apk`（366 KB）会随仓库公开。它由 `npm run android` 生成、用你自己的 keystore 签名，keystore 本身不进仓库。公开一个已签名的 APK 是正常做法。
+换机器或想恢复用 GitHub Desktop：Desktop 走 HTTPS，在目前网络下同样推不上去，得先让 `github.com` 可达（代理）。
 
-### 2.2 先跑一次不签名的构建
+推到公开仓库前已经确认过：
 
-Actions 页面 → `Windows Release` → **Run workflow**，`sign` 不勾选。
+1. **没有凭据**：`git ls-files` 全量扫描过，`.workbuddy/`、`.env`、`android/keystore/` 都在忽略列表里。
+2. **没有个人隐私截图**：`docs/*.png` 抽查过，只有本地 `127.0.0.1` 地址与打码的密钥字段。
+3. **手机端 APK**：`resources/pi-studio-remote.apk`（366 KB）随仓库公开。它由 `npm run android` 生成、用你自己的 keystore 签名，keystore 本身不进仓库。
 
-这一步只验证 CI 能装依赖、能构建、能出包。绿了再申请，否则等审核通过才发现构建跑不通，会浪费一轮往返。
+### 2.2 不签名的构建已经跑通了
+
+首次手动触发跑到第 13 步失败：短选项 `-c.directories.output=...` 在 pwsh 下被拆成两个参数，electron-builder 把值当成配置文件路径去读，报 `ENOENT`。已改成默认 `dist/` 输出并加 `--publish never`，第二次全绿（签名步骤按预期跳过）。
 
 ### 2.3 提交申请
 
@@ -63,8 +70,8 @@ Actions 页面 → `Windows Release` → **Run workflow**，`sign` 不勾选。
 
 ```
 Project name: Pi Studio
-Repository: https://github.com/<你的账号>/pi-studio
-Download page: https://github.com/<你的账号>/pi-studio/releases
+Repository: https://github.com/AutumnRising/pi-studio
+Download page: https://github.com/AutumnRising/pi-studio/releases
 License: MIT
 Primary language: TypeScript (Electron + React), with a small Java/Android companion client
 
@@ -106,7 +113,7 @@ unknown publisher, which is the main blocker for non-technical users.
 
 签名策略里务必打开 **Origin Verification / Trusted Build System**，把来源限定为：
 
-- 仓库：`<你的账号>/pi-studio`
+- 仓库：`AutumnRising/pi-studio`
 - 工作流：`release-windows.yml`
 - 分支/标签：`v*`
 
@@ -219,7 +226,8 @@ signtool verify /pa /all "Pi Studio-Setup-0.1.0.exe"
 
 | 时间 | 事项 |
 | --- | --- |
-| D0 | 推仓库、跑通 dry-run、提交申请 |
+| D0（已完成） | 仓库公开、CI 跑通、工件配置与文档就位 |
+| 现在 | **提交申请**（`signpath.org` → Apply for Free Code Signing） |
 | D1–D14 | 审核（可能要求补充材料） |
 | 批准当天 | 配 secrets 与两个工件配置，勾 `sign` 跑一次 |
 | 之后 | `git tag v* && git push --tags` 自动发版 |
