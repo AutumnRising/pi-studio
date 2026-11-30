@@ -47,17 +47,33 @@ jobs:
       - name: 打包安装版与免安装版
         run: npx electron-builder --win nsis portable --publish never
 
+      # APK 由 npm run android 产出并入库，CI 不再装 Android SDK；
+      # 发布时带上它，别人才不用先装桌面端才能拿到手机端
+      - name: 收集手机端安装包
+        shell: pwsh
+        run: |
+          $manifest = Get-Content android/AndroidManifest.xml -Raw
+          $match = [regex]::Match($manifest, 'android:versionName="([^"]+)"')
+          if (-not $match.Success) { throw '读不到 AndroidManifest.xml 里的 versionName' }
+          $name = "dist/pi-remote-$($match.Groups[1].Value).apk"
+          Copy-Item resources/pi-studio-remote.apk $name
+          Write-Output "APK: $name"
+
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
           name: pi-studio-windows
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/*.apk
           retention-days: 7
 
       - name: 发布到 GitHub Releases
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.exe
+          files: |
+            dist/*.exe
+            dist/*.apk
           generate_release_notes: true
           fail_on_unmatched_files: true

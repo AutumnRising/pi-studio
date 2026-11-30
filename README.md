@@ -9,6 +9,16 @@ Pi Studio 是一个面向 [pi](https://github.com/earendil-works/pi) 编码智�
 
 ![工作台](docs/workbench-light.png)
 
+## 下载
+
+Windows x64 的安装包与免安装版发布在 [Releases](https://github.com/AutumnRising/pi-studio/releases)：
+
+| 文件 | 说明 |
+| --- | --- |
+| `Pi Studio-Setup-*.exe` | 安装版：可选安装目录，创建桌面与开始菜单快捷方式，自带卸载程序 |
+| `Pi Studio-Portable-*.exe` | 免安装版：单文件，双击即用，不写注册表 |
+| `pi-remote-*.apk` | 手机端 App：装好后扫码配对，在外网遥控电脑上的会话 |
+
 ## 功能
 
 - **多会话工作台**：单栏 / 左右分栏 / 上下分屏 / 四宫格，会话标签页，独立模型与思考等级。
@@ -149,7 +159,7 @@ Pi Studio 是一个面向 [pi](https://github.com/earendil-works/pi) 编码智�
 「设置 → 手机接入」可以把电脑上正在跑的对话接到手机浏览器里，出门在外用 4G/5G 也能继续。它不是把 Pi Studio 搬到手机上，手机只是遥控器：`pi`、工具、文件与 shell 始终只在你的电脑上。
 
 - **配对**：开启后生成二维码与 8 位配对码，手机扫码（或手动输入）即完成配对；配对码 10 分钟有效、用一次就换新，已配对设备可在设置页单独移除。设备名按 UA 显示为「Android SM-S9180 · Chrome」这类形式（早期版本存的是 `navigator.platform`，会显示成 `Linux aarch64`，手机刷新页面后自动纠正）；同一台手机重新配对会复用原记录并换发 token，不会在设备列表里越堆越多。
-- **公网通道**：推荐**樱花 frp**（`natfrp.com`，免费隧道够用）——它给固定地址，电脑重启、隧道重连都不变，App 记住一次就能一直用；走 TCP 直连也不缓冲 SSE，手机端能真正看到流式输出。界面里选「樱花 frp（推荐，地址固定）」后填访问密钥（16 或 32 位）再挑一条隧道即可，frpc 由应用托管，退出时连带结束进程树。**注意免费隧道多为 TCP 类型、只有明文 http**：App 首次连接会提示证书问题，选「改用 http 重试」即可。其余通道：Cloudflare 快速隧道（免账号免域名，但地址每次重启都变，且会把 SSE 缓冲成整段结束）、Cloudflare 固定隧道（自有域名）、ngrok 免费固定域名，或自建 frp / Tailscale 填进「手动地址」。服务只监听回环地址，不会在局域网里裸奔。
+- **公网通道**：推荐**樱花 frp**（`natfrp.com`，免费隧道够用）——它给固定地址，电脑重启、隧道重连都不变，App 记住一次就能一直用；走 TCP 直连也不缓冲 SSE，手机端能真正看到流式输出。界面里选「樱花 frp（推荐，地址固定）」后填访问密钥（16 或 32 位）再挑一条隧道即可，frpc 由应用托管，退出时连带结束进程树。**免费隧道多为 TCP 类型、只转发明文 http**：应用给出的地址直接就是 `http://节点:端口`，扫码即连；只有手动填了 https 地址才会先弹一次证书确认，那时选「改用 http 重试」即可。其余通道：Cloudflare 快速隧道（免账号免域名，但地址每次重启都变，且会把 SSE 缓冲成整段结束）、Cloudflare 固定隧道（自有域名）、ngrok 免费固定域名，或自建 frp / Tailscale 填进「手动地址」。服务只监听回环地址，不会在局域网里裸奔。
 - **装成 Android App**：`npm run android` 用本机已有的 JDK 与 Android SDK（build-tools 34+、platform 34）直接产出 `dist-android/pi-remote-2.0.4.apk`，不需要 Gradle 或 Android Studio；同一个文件会同步到 `resources/pi-studio-remote.apk`，手机浏览器打开公网地址后即可下载安装。2.0 起是原生界面（纯 Java + 系统控件，无 AndroidX）：连接页填地址 + 8 位配对码，也能从相册识别二维码；配对凭据保存在 App 本地，地址不变就一直有效。从 1.x 的 WebView 版升级需要重新配对一次。
 - **App 里能做什么**：底部三个页签——「对话」列出电脑上已打开的会话，点「新建对话」选项目即可开新会话；「历史」按项目分组浏览 pi 的历史会话并支持搜索，点开会在电脑上作为 pane 打开；「我的」看设备与连接状态、重新配对或断开。对话页支持流式输出、工具 chip、思考过程折叠、Markdown 渲染、发图、停止生成，以及扩展的确认/选择/输入请求；长按消息可复制。生成期间输入框右侧会换成「停止」按钮——模型重试、工具执行这些阶段同样可停，停下后可以立刻补一句说明再发。
 - **发图片**：输入框左侧的图片按钮可以从相册或相机选图（一次最多 4 张，单张 8MB、总计 16MB 以内），发送前可以预览并逐张移除；图片会随消息一起交给电脑上的 agent（走 pi 的 `prompt.images`，按模型配置自动缩放），对话里点缩略图可看大图。agent 读图类工具产出的图片也会以缩略图出现在消息流里。
@@ -162,7 +172,7 @@ Pi Studio 是一个面向 [pi](https://github.com/earendil-works/pi) 编码智�
 
 ## 环境要求
 
-- Node.js 20+（开发时使用 24.x）
+- Node.js 22+（开发时使用 26.x）
 - 已安装并配置好的 pi：`pi --version` 可用，且 `~/.pi/agent` 下有可用的 provider / 模型
 - Windows / macOS / Linux（当前主要在 Windows 上验证）
 
@@ -198,7 +208,7 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 - **数据目录固定**：安装版与开发版共用 `%APPDATA%/pi-studio`。主进程在拿单实例锁之前把 userData 固定回 `pi-studio`，否则 productName 变成「Pi Studio」会让老配置、会话记录、手机配对全部"消失"。传 `--user-data-dir` 时不干预（自动化测试用）。
 - **依赖划分**：只有 `qrcode` 留在 `dependencies`（主进程被 externalize），其余前端库都在 `devDependencies`，由 vite 打进渲染包。放错会让 `app.asar` 从 3.8 MB 涨到 42 MB。
 - **图标**：`build/icon.ico` 是 9 档尺寸的成品，改了 `resources/icon.png` 后要重跑 `python scripts/make-icon.py`。
-- **手机端 APK**：`resources/pi-studio-remote.apk` 由 `npm run android` 生成，已入库（366 KB），CI 才能打出带「下载手机 App」入口的安装包。重新构建会改写这个文件，提交时留意 diff。`android/keystore/` 是签名密钥，**不进仓库**，换机器构建前要先拷回去。
+- **手机端 APK**：`resources/pi-studio-remote.apk` 由 `npm run android` 生成，已入库（约 354 KB），CI 才能打出带「下载手机 App」入口的安装包。重新构建会改写这个文件，提交时留意 diff。`android/keystore/` 是签名密钥，**不进仓库**，换机器构建前要先拷回去。
 - 目前只出 Windows x64（`electronLanguages` 裁到 `zh-CN` / `en-US`）；macOS / Linux 需在对应系统上执行 `electron-builder --mac` / `--linux`。
 
 对外发布只需推标签，构建与发 Release 都在 CI 完成：
