@@ -1144,15 +1144,14 @@ function RemoteCard(): React.JSX.Element {
               </div>
               <div>
                 配对凭据存在 App 本地，只要地址不变就一直有效。从 1.x 的网页版升级时不通用，需要重新配对一次。
-                快速隧道每次重启都会换域名，想让 App 长期免配置，请选「Cloudflare 固定隧道」并填一个自己的域名，
-                或用手动反代 / Tailscale 的固定地址。
+                推荐用樱花 frp：地址固定、重启不变，App 配一次就长期有效。Cloudflare 快速隧道每次重启都换域名，
+                只适合临时连接。
               </div>
               <div>
-                樱花这类自定义域名只会在节点出示自己的证书，App 会弹一次「证书不匹配」让你确认并记住。要是手机上只看到
-                「证书校验没通过」而没有确认框，说明装的是 2.0.3 之前的版本，重新下载安装一次即可。
+                樱花免费隧道多为 TCP，只转发明文 http。电脑上显示的地址已经带 http:// 与端口，照原样填就行。如果仍然提示证书问题，选「改用 http 重试」；只看到「证书校验没通过」而没有重试按钮，说明装的是 2.0.4 之前的版本，重新下载安装一次。
               </div>
             </div>
-            <div className="remote-url mono">/app.apk · dist-android/pi-remote-2.0.3.apk</div>
+            <div className="remote-url mono">/app.apk · dist-android/pi-remote-2.0.4.apk</div>
           </div>
         </div>
       )}

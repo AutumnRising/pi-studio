@@ -70,9 +70,16 @@ public class ConnectScreen {
         body.addView(sub);
 
         body.addView(label("服务器地址"));
-        urlInput = field("https://xxxx.trycloudflare.com", InputType.TYPE_CLASS_TEXT
+        urlInput = field("http://abcd.frp-end.com:1234", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_URI, false);
         body.addView(urlInput);
+
+        TextView urlHint = Ui.text(activity,
+                "推荐樱花 frp：地址固定，重启也不变。免费隧道多为明文 http，地址照电脑上显示的原样填。",
+                11.5f, Ui.INK3, false);
+        urlHint.setLineSpacing(Ui.dpf(activity, 3f), 1f);
+        Ui.m(activity, urlHint, 0, 7, 0, 0);
+        body.addView(urlHint);
 
         body.addView(label("配对码"));
         codeInput = field("电脑上显示的配对码", InputType.TYPE_CLASS_NUMBER, true);
@@ -106,7 +113,8 @@ public class ConnectScreen {
         });
 
         TextView foot = Ui.text(activity,
-                "地址来自电脑端「设置 → 手机接入」的二维码或公开地址。二维码里的配对码会自动填好。",
+                "地址来自电脑端「设置 → 手机接入」的二维码或公开地址。二维码里的配对码会自动填好。"
+                        + "如果提示证书问题，说明这条隧道是明文的，选「改用 http 重试」即可。",
                 12f, Ui.INK3, false);
         foot.setLineSpacing(Ui.dpf(activity, 4f), 1f);
         Ui.m(activity, foot, 0, 20, 0, 0);
@@ -218,7 +226,7 @@ public class ConnectScreen {
         String rawUrl = urlInput.getText().toString().trim();
         String code = codeInput.getText().toString().replaceAll("[^0-9]", "");
         if (rawUrl.isEmpty()) {
-            setError("先填服务器地址，例如 https://abc.trycloudflare.com");
+            setError("先填服务器地址，例如 http://abcd.frp-end.com:1234");
             urlInput.requestFocus();
             return;
         }

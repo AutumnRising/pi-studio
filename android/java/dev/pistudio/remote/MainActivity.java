@@ -310,7 +310,7 @@ public class MainActivity extends Activity {
         certBlocked = false;
         String base = Api.normalize(rawUrl);
         if (base == null) {
-            connect.setError("地址格式不对，例如 https://abc.trycloudflare.com");
+            connect.setError("地址格式不对，例如 http://abcd.frp-end.com:1234");
             return;
         }
         connect.setBusy(true);

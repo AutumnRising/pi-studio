@@ -118,14 +118,16 @@ export async function fetchTunnels(token: string): Promise<SakuraTunnel[]> {
     .map((item) => {
       const host = nodes[String(item.node)]?.host ?? ''
       const remote = String(item.remote ?? '')
-      // TCP 隧道是「节点域名:远程端口」，HTTP(S) 隧道直接是绑定域名
+      // TCP 隧道是「节点域名:远程端口」，HTTP(S) 隧道直接是绑定域名。
+      // TCP 只转发明文，而 Pi Studio 的遥控服务本身是 http，所以这里必须给 http：
+      // 写成 https 会让手机按 TLS 握手，必然拿到「证书校验没通过」再让用户手动退一次。
       const url =
         item.type === 'http' || item.type === 'https'
           ? remote.startsWith('http')
             ? remote
             : `${item.type === 'https' ? 'https' : 'http'}://${remote}`
           : host && remote
-            ? `https://${host}:${remote}`
+            ? `http://${host}:${remote}`
             : ''
       return {
         id: Number(item.id ?? 0),

@@ -44,7 +44,7 @@ public class Api {
     public static final String KEY_BASE = "base_url";
     public static final String KEY_TOKEN = "token";
     public static final String KEY_CLIENT = "client_id";
-    public static final String APP_VERSION = "2.0.3";
+    public static final String APP_VERSION = "2.0.4";
 
     private static final int CONNECT_TIMEOUT = 15_000;
     private static final int READ_TIMEOUT = 30_000;
