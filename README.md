@@ -149,7 +149,7 @@ Pi Studio 是一个面向 [pi](https://github.com/earendil-works/pi) 编码智�
 「设置 → 手机接入」可以把电脑上正在跑的对话接到手机浏览器里，出门在外用 4G/5G 也能继续。它不是把 Pi Studio 搬到手机上，手机只是遥控器：`pi`、工具、文件与 shell 始终只在你的电脑上。
 
 - **配对**：开启后生成二维码与 8 位配对码，手机扫码（或手动输入）即完成配对；配对码 10 分钟有效、用一次就换新，已配对设备可在设置页单独移除。设备名按 UA 显示为「Android SM-S9180 · Chrome」这类形式（早期版本存的是 `navigator.platform`，会显示成 `Linux aarch64`，手机刷新页面后自动纠正）；同一台手机重新配对会复用原记录并换发 token，不会在设备列表里越堆越多。
-- **公网通道**：默认用 Cloudflare 快速隧道（免账号、免域名），在界面里一键下载 `cloudflared` 即可：下载会同时探测 GitHub 官方与 gh.monlor.com / gh-proxy.com / ghfast.top 几个公共镜像，自动用最快的源，并显示进度与速度；Windows 版落盘前还会校验 Cloudflare 的 Authenticode 签名。也可以自行安装后用「选择文件」指定，或改用「手动地址」——用 frp、Tailscale 或自建反向代理把 `127.0.0.1:8787` 暴露成 https 地址后填入。服务只监听回环地址，不会在局域网里裸奔。
+- **公网通道**：推荐**樱花 frp**（`natfrp.com`，免费隧道够用）——它给固定地址，电脑重启、隧道重连都不变，App 记住一次就能一直用；走 TCP 直连也不缓冲 SSE，手机端能真正看到流式输出。界面里选「樱花 frp（推荐，地址固定）」后填访问密钥（16 或 32 位）再挑一条隧道即可，frpc 由应用托管，退出时连带结束进程树。**注意免费隧道多为 TCP 类型、只有明文 http**：App 首次连接会提示证书问题，选「改用 http 重试」即可。其余通道：Cloudflare 快速隧道（免账号免域名，但地址每次重启都变，且会把 SSE 缓冲成整段结束）、Cloudflare 固定隧道（自有域名）、ngrok 免费固定域名，或自建 frp / Tailscale 填进「手动地址」。服务只监听回环地址，不会在局域网里裸奔。
 - **装成 Android App**：`npm run android` 用本机已有的 JDK 与 Android SDK（build-tools 34+、platform 34）直接产出 `dist-android/pi-remote-2.0.3.apk`，不需要 Gradle 或 Android Studio；同一个文件会同步到 `resources/pi-studio-remote.apk`，手机浏览器打开公网地址后即可下载安装。2.0 起是原生界面（纯 Java + 系统控件，无 AndroidX）：连接页填地址 + 8 位配对码，也能从相册识别二维码；配对凭据保存在 App 本地，地址不变就一直有效。从 1.x 的 WebView 版升级需要重新配对一次。
 - **App 里能做什么**：底部三个页签——「对话」列出电脑上已打开的会话，点「新建对话」选项目即可开新会话；「历史」按项目分组浏览 pi 的历史会话并支持搜索，点开会在电脑上作为 pane 打开；「我的」看设备与连接状态、重新配对或断开。对话页支持流式输出、工具 chip、思考过程折叠、Markdown 渲染、发图、停止生成，以及扩展的确认/选择/输入请求；长按消息可复制。生成期间输入框右侧会换成「停止」按钮——模型重试、工具执行这些阶段同样可停，停下后可以立刻补一句说明再发。
 - **发图片**：输入框左侧的图片按钮可以从相册或相机选图（一次最多 4 张，单张 8MB、总计 16MB 以内），发送前可以预览并逐张移除；图片会随消息一起交给电脑上的 agent（走 pi 的 `prompt.images`，按模型配置自动缩放），对话里点缩略图可看大图。agent 读图类工具产出的图片也会以缩略图出现在消息流里。
@@ -158,7 +158,7 @@ Pi Studio 是一个面向 [pi](https://github.com/earendil-works/pi) 编码智�
 - **安全边界**：设备 token 只保存 sha256；接口是白名单（`state` / `library` / `open` / `new` / `events` / `live` / `messages` / `prompt` / `abort` / `ui` / `image`），没有通用 RPC 通道；手机只能打开 pi 会话目录里真实存在的记录，新建对话只接受项目列表里的 id；图片只接受 JPG/PNG/WebP/GIF（不收 SVG，避免脚本注入），文件名由服务端按内容哈希生成，手机无法指定路径；配对失败按 IP 限流，设备被移除后立即断开。
 - **弱网与代理**：Cloudflare 快速隧道会把 SSE 响应缓冲到整段结束，手机端因此在 2 秒内自动退回轮询（`state` + `live` + `messages`），SSE 正常时则拉长到 12 秒对账；重连或切回前台会立即同步一次。
 
-限制：电脑必须保持运行且不休眠；打开历史会话/新建对话会在电脑上真的开一个 pane，桌面正在使用时会被切过去。Cloudflare 快速隧道每次重启都会换一个新域名，手机（浏览器或 App）需要重新填一次地址——想长期固定，用固定域名的反向代理或 Tailscale，把地址填进「手动地址」即可。
+限制：电脑必须保持运行且不休眠；打开历史会话/新建对话会在电脑上真的开一个 pane，桌面正在使用时会被切过去。公网通道里只有樱花 frp、Cloudflare 固定隧道、ngrok 和手动填的地址是**固定**的，App 配一次即可；Cloudflare 快速隧道每次重启都换新域名，手机需要重新填。
 
 ## 环境要求
 
@@ -196,13 +196,12 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 几个必须知道的点：
 
 - **数据目录固定**：安装版与开发版共用 `%APPDATA%/pi-studio`。主进程在拿单实例锁之前把 userData 固定回 `pi-studio`，否则 productName 变成「Pi Studio」会让老配置、会话记录、手机配对全部"消失"。传 `--user-data-dir` 时不干预（自动化测试用）。
-- **代码签名**：**当前未签名**，自用不受影响——首次运行点「更多信息 → 仍要运行」即可；开了智能应用控制（SAC）的机器需要临时关掉 SAC 才能启动。将来若要对外分发，SignPath Foundation 的免费方案已经接好（`.github/workflows/release-windows.yml` 会做两轮签名），但**默认关闭**：配好密钥后把仓库变量 `SIGN_ENABLED` 设为 `true` 才生效。见 `docs/code-signing.md`。
 - **依赖划分**：只有 `qrcode` 留在 `dependencies`（主进程被 externalize），其余前端库都在 `devDependencies`，由 vite 打进渲染包。放错会让 `app.asar` 从 3.8 MB 涨到 42 MB。
 - **图标**：`build/icon.ico` 是 9 档尺寸的成品，改了 `resources/icon.png` 后要重跑 `python scripts/make-icon.py`。
 - **手机端 APK**：`resources/pi-studio-remote.apk` 由 `npm run android` 生成，已入库（366 KB），CI 才能打出带「下载手机 App」入口的安装包。重新构建会改写这个文件，提交时留意 diff。`android/keystore/` 是签名密钥，**不进仓库**，换机器构建前要先拷回去。
 - 目前只出 Windows x64（`electronLanguages` 裁到 `zh-CN` / `en-US`）；macOS / Linux 需在对应系统上执行 `electron-builder --mac` / `--linux`。
 
-对外发布只需推标签，构建与发 Release 都在 CI 完成（签名默认关闭）：
+对外发布只需推标签，构建与发 Release 都在 CI 完成：
 
 ```bash
 git tag v0.1.0

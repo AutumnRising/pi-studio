@@ -468,7 +468,7 @@ function RemoteCard(): React.JSX.Element {
                 </div>
                 <div className="d">
                   本机监听 {config.listenLan ? '0.0.0.0' : '127.0.0.1'}:{status.port}
-                  ，需要一条出站通道才能让不在同一网络的手机访问。
+                  ，需要一条出站通道才能让不在同一网络的手机访问。推荐樱花 frp：地址固定、不缓冲流式输出。
                 </div>
               </div>
               <div className="control">
@@ -483,11 +483,11 @@ function RemoteCard(): React.JSX.Element {
                     )
                   }
                 >
+                  <option value="sakura">樱花 frp（推荐，地址固定）</option>
                   <option value="cloudflared">Cloudflare 快速隧道（地址每次变）</option>
                   <option value="named">Cloudflare 固定隧道（自己的域名）</option>
                   <option value="ngrok">ngrok 免费固定域名（不用买域名）</option>
-                  <option value="sakura">樱花 frp（内置 frpc）</option>
-                  <option value="custom">手动地址（樱花 frp / 自建 frp / Tailscale）</option>
+                  <option value="custom">手动地址（自建 frp / Tailscale）</option>
                   <option value="off">不暴露（仅本机调试）</option>
                 </select>
                 <span className={stateClass}>{stateText}</span>
