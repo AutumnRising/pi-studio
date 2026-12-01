@@ -621,6 +621,8 @@ export interface AppSettings {
   enablePlugins: boolean
   /** MCP 分类总开关：关闭后 pi 以 --no-mcp 启动 */
   enableMcp: boolean
+  /** 关闭窗口时收进系统托盘继续运行（默认关闭：关闭窗口即退出） */
+  closeToTray: boolean
   /**
    * 内置工具的逐项开关（Pi Studio 自身保存，不修改 pi 的 defaultTools）。
    * 键为工具名，值是期望状态；启动 pi 时转成 `--tools +name,-name`。

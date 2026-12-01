@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, Notification, shell } from 'electron'
 import { dirname, join } from 'node:path'
 import { existsSync, mkdirSync } from 'node:fs'
 import { readFile, writeFile, mkdir, readdir, rmdir } from 'node:fs/promises'
@@ -55,6 +55,7 @@ import { PiManager, resolvePiExecutable } from './piManager'
 import { RemoteManager } from './remote'
 import { listDir, readTextFile, writeTextFile } from './files'
 import { TerminalManager } from './terminal'
+import { destroyTray, ensureTray } from './tray'
 import { assertDeletableProjectPath, isPathInside, pathKey, piSessionsDir, piSettingsFile, projectNameFromPath } from './paths'
 
 let mainWindow: BrowserWindow | null = null
@@ -63,6 +64,53 @@ let terminalManager: TerminalManager
 let remoteManager: RemoteManager
 
 const isDev = !app.isPackaged
+
+/** 关闭窗口收进托盘：缓存开关，避免每次 close 都异步读盘 */
+let closeToTray = false
+/** 真正退出时为 true，让窗口的 close 事件放行 */
+let isQuitting = false
+let trayHintShown = false
+
+/**
+ * 图标用磁盘上的真实文件：打包后 app.asar 内部的路径 Windows 读不到，
+ * 会让任务栏退回 Electron 默认图标。extraResources 会把它们放到 process.resourcesPath。
+ */
+function appIconFile(): string {
+  const base = isDev ? join(app.getAppPath(), 'resources') : process.resourcesPath
+  // Windows 的任务栏/Alt-Tab 只认 ICO，传 PNG 会退回 Electron 默认的原子图标
+  return process.platform === 'win32' ? join(base, 'icon.ico') : join(base, 'icon.png')
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function quitFromTray(): void {
+  isQuitting = true
+  app.quit()
+}
+
+function mountTray(): void {
+  ensureTray({ show: showMainWindow, quit: quitFromTray })
+  if (trayHintShown) return
+  trayHintShown = true
+  try {
+    // 开发版没有注册开始菜单快捷方式，通知可能不弹，失败也不影响主流程
+    new Notification({
+      title: 'Pi Studio 仍在运行',
+      body: '窗口已收进系统托盘，点击托盘图标可以重新打开。',
+      silent: true
+    }).show()
+  } catch {
+    // 系统不支持通知时忽略
+  }
+}
 
 function send(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload)
@@ -109,7 +157,7 @@ function createWindow(): void {
     frame: false,
     backgroundColor: '#fbfbfc',
     title: 'Pi Studio',
-    icon: join(app.getAppPath(), 'resources', 'icon.png'),
+    icon: appIconFile(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -120,8 +168,22 @@ function createWindow(): void {
   })
 
   mainWindow.on('ready-to-show', () => mainWindow?.show())
+  // 显式再设一次窗口图标：Windows 有时不会用构造函数里的 icon 刷新任务栏按钮
+  const windowIcon = nativeImage.createFromPath(appIconFile())
+  if (!windowIcon.isEmpty()) mainWindow.setIcon(windowIcon)
+  if (process.env.PI_STUDIO_ICON_DEBUG) {
+    console.log(
+      `[icon] packaged=${app.isPackaged} file=${appIconFile()} empty=${windowIcon.isEmpty()} size=${JSON.stringify(windowIcon.getSize())}`
+    )
+  }
   mainWindow.on('maximize', () => send('window:maximized', true))
   mainWindow.on('unmaximize', () => send('window:maximized', false))
+  mainWindow.on('close', (event) => {
+    if (isQuitting || !closeToTray) return
+    event.preventDefault()
+    mainWindow?.hide()
+    mountTray()
+  })
   mainWindow.on('closed', () => {
     mainWindow = null
   })
@@ -602,6 +664,12 @@ function registerIpc(): void {
     if (!trusted(event)) throw new Error('untrusted sender')
     const next = await updateSettings(patch)
     nativeTheme.themeSource = next.theme === 'system' ? 'system' : next.theme
+    // 托盘开关立即生效：关掉时把已存在的托盘图标一并收回
+    if (next.closeToTray !== closeToTray) {
+      closeToTray = next.closeToTray
+      if (closeToTray) ensureTray({ show: showMainWindow, quit: quitFromTray })
+      else destroyTray()
+    }
     return next
   })
   ipcMain.handle('prompt:enhance', async (event, request: EnhancePromptRequest) => {
@@ -789,15 +857,18 @@ async function main(): Promise<void> {
     return
   }
   app.on('second-instance', () => {
-    if (!mainWindow) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
+    // 已有实例被再次启动时，把藏在托盘里的窗口叫回来
+    showMainWindow()
   })
 
   await app.whenReady()
-  app.setAppUserModelId('com.pistudio.app')
+  // AUMID 决定 Windows 的任务栏分组与图标缓存，必须和应用清单里的 appId 一致。
+  // 改过 appId 的历史版本会把这个 ID 和 Electron 默认图标绑在图标缓存里，换新 ID 才会立刻刷新。
+  app.setAppUserModelId('com.pistudio.desktop')
   nativeTheme.themeSource = 'light'
+  // 上次开启过「关闭时收进托盘」，启动即准备好托盘图标
+  closeToTray = (await getSettings()).closeToTray === true
+  if (closeToTray) ensureTray({ show: showMainWindow, quit: quitFromTray })
 
   piManager = new PiManager((paneId, piEvent) => {
     send('pi:event', { paneId, event: piEvent })
@@ -828,6 +899,7 @@ async function main(): Promise<void> {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    else showMainWindow()
   })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
@@ -835,6 +907,7 @@ async function main(): Promise<void> {
   // 退出前先结束 pi 与本地模型服务（启动脚本拉起的进程树），再真正退出
   let quitting = false
   app.on('before-quit', (event) => {
+    isQuitting = true
     if (quitting) return
     quitting = true
     event.preventDefault()

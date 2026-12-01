@@ -34,3 +34,7 @@ signed-app/
 signed-installers/
 win-unpacked.zip
 installers.zip
+
+# 图标/打包调试用的临时输出
+dist-test/
+dist-dbg*/

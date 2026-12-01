@@ -145,6 +145,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   enableSkills: true,
   enablePlugins: true,
   enableMcp: true,
+  closeToTray: false,
   toolOverrides: {},
   localServices: {},
   sessionTools: {},

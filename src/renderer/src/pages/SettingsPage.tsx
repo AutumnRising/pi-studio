@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { RemoteConfig, RemoteDownloadState, RemoteStatus, SakuraPanel } from '@shared/types'
 import {
+  AppWindow,
   CalendarCheck,
   Check,
   CircleAlert,
@@ -34,13 +35,14 @@ import {
 import { useApp } from '../store/useApp'
 import { cn } from '../lib/utils'
 
-type Section = 'appearance' | 'conversation' | 'runtime' | 'panels' | 'remote' | 'about'
+type Section = 'appearance' | 'conversation' | 'runtime' | 'panels' | 'window' | 'remote' | 'about'
 
 const NAV: { key: Section; label: string; icon: React.ReactNode }[] = [
   { key: 'appearance', label: '外观', icon: <Palette size={13} /> },
   { key: 'conversation', label: '对话与输入', icon: <Type size={13} /> },
   { key: 'runtime', label: 'pi 运行时', icon: <Terminal size={13} /> },
   { key: 'panels', label: '面板布局', icon: <LayoutPanelLeft size={13} /> },
+  { key: 'window', label: '窗口与托盘', icon: <AppWindow size={13} /> },
   { key: 'remote', label: '手机接入', icon: <Smartphone size={13} /> },
   { key: 'about', label: '关于与许可', icon: <Info size={13} /> }
 ]
@@ -1513,13 +1515,53 @@ export function SettingsPage(): React.JSX.Element {
                             showThinking: true,
                             expandTools: false,
                             sidebarCollapsed: false,
-                            rightPanelOpen: true
+                            rightPanelOpen: true,
+                            closeToTray: false
                           })
                           toast('success', '已恢复默认设置')
                         }}
                       >
                         <RotateCcw size={12} /> 恢复默认
                       </button>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {section === 'window' && (
+              <>
+                <h1 className="set-h1">窗口与托盘</h1>
+                <p className="set-desc">决定点关闭按钮时是退出，还是收进系统托盘在后台继续跑。</p>
+                <div className="set-card">
+                  <div className="set-row">
+                    <div className="label">
+                      <div className="t">
+                        <AppWindow size={12} /> 关闭窗口时收进托盘
+                      </div>
+                      <div className="d">
+                        开启后 Pi Studio 留在托盘继续运行，正在跑的会话、手机接入和樱花签到都不会中断；
+                        需要真正退出时右键托盘图标选「退出 Pi Studio」。默认关闭，关闭窗口即退出。
+                      </div>
+                    </div>
+                    <div className="control">
+                      <button
+                        className={cn('switch', settings.closeToTray && 'on')}
+                        onClick={() => void updateSettings({ closeToTray: !settings.closeToTray })}
+                      >
+                        <span />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="set-row">
+                    <div className="label">
+                      <div className="t">托盘图标在哪</div>
+                      <div className="d">
+                        Windows 11 默认把新图标折叠到任务栏右下角的「^」里，可以拖到任务栏上常显。单击图标即可回到主界面。
+                      </div>
+                    </div>
+                    <div className="control">
+                      <span className="muted" style={{ fontSize: 12 }}>{settings.closeToTray ? '已启用' : '未启用'}</span>
                     </div>
                   </div>
                 </div>
