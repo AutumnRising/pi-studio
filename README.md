@@ -208,7 +208,8 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 
 - **数据目录固定**：安装版与开发版共用 `%APPDATA%/pi-studio`。主进程在拿单实例锁之前把 userData 固定回 `pi-studio`，否则 productName 变成「Pi Studio」会让老配置、会话记录、手机配对全部"消失"。传 `--user-data-dir` 时不干预（自动化测试用）。
 - **依赖划分**：只有 `qrcode` 留在 `dependencies`（主进程被 externalize），其余前端库都在 `devDependencies`，由 vite 打进渲染包。放错会让 `app.asar` 从 3.8 MB 涨到 42 MB。
-- **图标**：`build/icon.ico` 是 9 档尺寸的成品，改了 `resources/icon.png` 后要重跑 `python scripts/make-icon.py`（同时生成窗口用的 `resources/icon.ico` 和托盘用的 `resources/tray.ico`）。构建用 `electronDist` 直接拷 `node_modules/electron/dist`（免去联网解包），所以 exe 图标由 `scripts/after-pack.cjs` 用 resedit 写回；Windows 的任务栏图标按 AUMID 缓存，换图标后若仍显示旧图，需要把 `appId` 与 `setAppUserModelId` 一起换成新值。
+- **图标**：`build/icon.ico` 是 9 档尺寸的成品，改了 `resources/icon.png` 后要重跑 `python scripts/make-icon.py`（同时生成窗口用的 `resources/icon.ico` 和托盘用的 `resources/tray.ico`）。本机有 `node_modules/electron/dist` 时构建会直接拷它（免去联网解包），这时 electron-builder 不替换 exe 图标，所以 exe 图标由 `scripts/after-pack.cjs` 用 resedit 写回；Windows 的任务栏图标按 AUMID 缓存，换图标后若仍显示旧图，需要把 `appId` 与 `setAppUserModelId` 一起换成新值。
+- **构建配置在 `electron-builder.config.cjs`**（不在 `package.json` 里）：`electronDist` 只在 `node_modules/electron/dist/electron.exe` 存在时才生效，CI 上没有该目录就走正常下载，不会再报 `The specified electronDist does not exist`。因为 `.cjs` 不会被自动发现，脚本与工作流都显式带 `--config electron-builder.config.cjs`。
 - **托盘**：设置 →「窗口与托盘」可开启「关闭窗口时收进托盘」（默认关闭）。开启后窗口 `close` 只隐藏，pi 会话、手机接入与樱花签到继续运行；托盘菜单只有「打开 / 退出」，单击图标回到主界面。
 - **手机端 APK**：`resources/pi-studio-remote.apk` 由 `npm run android` 生成，已入库（约 354 KB），CI 才能打出带「下载手机 App」入口的安装包。重新构建会改写这个文件，提交时留意 diff。`android/keystore/` 是签名密钥，**不进仓库**，换机器构建前要先拷回去。
 - 目前只出 Windows x64（`electronLanguages` 裁到 `zh-CN` / `en-US`）；macOS / Linux 需在对应系统上执行 `electron-builder --mac` / `--linux`。

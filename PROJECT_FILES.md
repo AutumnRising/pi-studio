@@ -31,8 +31,9 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 
 | 文件 | 职责 | 关联 |
 | --- | --- | --- |
-| `package.json` | 依赖、脚本（`dev` / `build` / `start` / `typecheck` / `screenshot` / `android` / `dist` / `dist:dir`）、`build` 段（electron-builder 配置：NSIS + portable、asar、`extraResources` 图标、`electronDist` 本地 Electron、`afterPack` 图标钩子、文件白名单、语言包），入口 `out/main/index.js` | electron-vite、electron-builder |
-| `scripts/after-pack.cjs` | electron-builder 的 `afterPack` 钩子：因为用了 `electronDist`（直接拷 `node_modules/electron/dist`），electron-builder 不会替换 exe 图标，这里用 resedit 把 `build/icon.ico` 写进 exe 的图标资源组，任务栏 / Alt-Tab / 资源管理器才显示 π | `package.json` 的 `build.afterPack` |
+| `package.json` | 依赖、脚本（`dev` / `build` / `start` / `typecheck` / `screenshot` / `android` / `dist` / `dist:dir`，`dist*` 带 `--config electron-builder.config.cjs`），入口 `out/main/index.js` | electron-vite、electron-builder |
+| `electron-builder.config.cjs` | electron-builder 全部配置：NSIS + portable、asar、`extraResources` 图标、`afterPack` 图标钩子、文件白名单、语言包。**`electronDist` 是条件项**——仅当 `node_modules/electron/dist/electron.exe` 存在才启用（本地免联网解包），CI 上自动回落到正常下载。`.cjs` 不会被自动发现，必须显式 `--config` | `npm run dist`、`.github/workflows/release-windows.yml` |
+| `scripts/after-pack.cjs` | electron-builder 的 `afterPack` 钩子：用了 `electronDist` 时 electron-builder 不替换 exe 图标，这里用 resedit 把 `build/icon.ico` 写进 exe 的图标资源组，任务栏 / Alt-Tab / 资源管理器才显示 π（`resedit` 必须在 devDependencies 里，否则 CI 上 `npm ci` 不装它，打包直接失败） | `electron-builder.config.cjs` 的 `afterPack` |
 | `electron.vite.config.ts` | 三个构建目标（main / preload / renderer）、别名 `@shared`、`@`、renderer root | `tsconfig.json` 的 paths 需同步 |
 | `tsconfig.json` | ES2022、bundler 解析、`jsx: react-jsx`、strict、路径别名 | 全部 TS 文件 |
 | `resources/icon.png` | 品牌源图（自制 π 渐变图标，512×512），非 Windows 平台的窗口图标 | `src/main/index.ts` 的 `appIconFile()` |

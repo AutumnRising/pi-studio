@@ -45,7 +45,7 @@ jobs:
         run: npm run build
 
       - name: 打包安装版与免安装版
-        run: npx electron-builder --win nsis portable --publish never
+        run: npx electron-builder --win nsis portable --publish never --config electron-builder.config.cjs
 
       # APK 由 npm run android 产出并入库，CI 不再装 Android SDK；
       # 发布时带上它，别人才不用先装桌面端才能拿到手机端
