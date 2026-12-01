@@ -1,12 +1,19 @@
 # ---------------------------------------------------------------------------
 # Pi Studio 安装器自定义脚本（electron-builder 的 nsis.include）
 #
-# 作用：升级安装时沿用已有安装目录，并在就地升级后清掉旧版卸载项。
+# 作用：升级安装时沿用已有安装目录，并在就地升级后清掉旧版注册项。
 #
 # 背景：electron-builder 判断"是否已安装"只看 HKCU/HKLM 下 Software\<APP_GUID>
 # 的 InstallLocation，而 APP_GUID = UUIDv5(appId)。0.1.0 的 appId 是
 # com.pistudio.app，0.1.1 起改成 com.pistudio.desktop（修任务栏图标缓存），
 # GUID 一变自动探测就落空，升级会退回默认目录，把老用户装出第二份。
+#
+# 为什么不能只改 $INSTDIR：交互式安装有"安装模式"页（为所有用户 / 仅为我），
+# 点"下一步"时该页的 leave 会执行 setInstallModePerUser，它重新读一次
+# HKCU\Software\<APP_GUID>\InstallLocation，读不到就把 $INSTDIR 刷回
+# $LocalAppData\Programs\Pi Studio（见 multiUser.nsh 第 26 行）。.onInit 里
+# 改 $INSTDIR 会被这一步覆盖（静默安装没有该页面，所以看不出问题）。
+# 因此这里把老目录"登记"到当前 appId 名下，后续所有探测都读得到同一份事实。
 #
 # 注意：本文件被插在 installer.nsi 最前面（早于 common.nsh），所以逻辑必须
 # 全部写在宏里 —— 宏体是在 .onInit / 安装段展开的，那时 APP_EXECUTABLE_FILENAME
@@ -18,7 +25,7 @@
 !define PISTUDIO_LEGACY_INSTALL_KEY "Software\${PISTUDIO_LEGACY_GUID}"
 !define PISTUDIO_LEGACY_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PISTUDIO_LEGACY_GUID}"
 
-# .onInit 末尾：确定初始安装目录
+# .onInit 末尾（initMultiUser 之后）：确定安装目录
 !macro customInit
   Push $0
   Push $1
@@ -28,20 +35,41 @@
   # 用户在命令行显式给了 /D 就尊重用户
   !insertmacro GetDParameter $0
   ${If} $0 == ""
-    # 当前 appId 的旧安装已由 electron-builder 写进 $INSTDIR；目录里真有主程序就不动
-    ${Unless} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-      # 所有已发布的安装包都是 per-user（perMachine: false），旧安装只在 HKCU
+    # ① 当前 appId 名下是否已有安装（上一次安装被取消时也会留下登记）
+    ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${If} $1 != ""
+      ${Unless} ${FileExists} "$1\${APP_EXECUTABLE_FILENAME}"
+        # 目录已经不在了：清掉陈旧登记，别把安装引向空路径
+        DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+        StrCpy $1 ""
+      ${EndUnless}
+    ${EndIf}
+
+    # ② 没有就看上一代 appId 的安装目录（per-user 安装，只在 HKCU）
+    ${If} $1 == ""
       ReadRegStr $1 HKCU "${PISTUDIO_LEGACY_INSTALL_KEY}" InstallLocation
       ${If} $1 != ""
-        # 目录已被手工删掉时不要沿用一个不存在的路径
         ${Unless} ${FileExists} "$1\${APP_EXECUTABLE_FILENAME}"
           StrCpy $1 ""
         ${EndUnless}
       ${EndIf}
+
       ${If} $1 != ""
-        StrCpy $INSTDIR $1
+        # 关键一步：登记到当前 appId 名下，安装模式页 leave 重新探测时才会读到
+        WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "$1"
+        # 让安装模式页显示"已存在安装（原目录）/ 重新安装或升级"而不是"全新安装"
+        !ifndef INSTALL_MODE_PER_ALL_USERS
+          !ifndef ONE_CLICK
+            StrCpy $hasPerUserInstallation "1"
+            StrCpy $perUserInstallationFolder "$1"
+          !endif
+        !endif
       ${EndIf}
-    ${EndUnless}
+    ${EndIf}
+
+    ${If} $1 != ""
+      StrCpy $INSTDIR $1
+    ${EndIf}
   ${EndIf}
 
   Pop $1
@@ -49,7 +77,7 @@
 !macroend
 
 # 安装段末尾（文件已复制、新卸载项已写入）：就地升级时清掉旧 appId 的注册项，
-# 否则"应用和功能"里会同时列出 Pi Studio 0.1.0 和 Pi Studio 0.1.2。
+# 否则"应用和功能"里会同时列出 Pi Studio 0.1.0 和新版本两条。
 # 只在旧安装目录 == 本次安装目录时删，避免误删装在别处的另一份。
 !macro customInstall
   Push $0
@@ -61,8 +89,8 @@
   ${EndIf}
 
   # 沿用旧快捷方式时（KeepShortcuts=true 不会重建），把 AUMID 刷成当前 appId。
-  # 否则老快捷方式的 AUMID 还是 com.pistudio.app，与运行时 setAppUserModelId 不一致，
-  # 任务栏会把"固定的图标"和"正在运行的窗口"当成两个应用。
+  # 否则老快捷方式的 AUMID 还是 com.pistudio.app，与运行时 setAppUserModelId
+  # 不一致，任务栏会把"固定的图标"和"正在运行的窗口"当成两个应用。
   ${If} ${FileExists} "$newDesktopLink"
     WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
   ${EndIf}
