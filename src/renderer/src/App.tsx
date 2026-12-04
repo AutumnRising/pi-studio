@@ -20,6 +20,7 @@ import { CapabilitiesPage } from './pages/CapabilitiesPage'
 import { ContextDocsPage } from './pages/ContextDocsPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { cn } from './lib/utils'
+import { useTextContextMenu } from './lib/useTextContextMenu'
 
 function ToastStack(): React.JSX.Element {
   const toasts = useApp((s) => s.toasts)
@@ -56,6 +57,8 @@ export function App(): React.JSX.Element {
   const init = useApp((s) => s.init)
   const route = useApp((s) => s.route)
   const sidebarCollapsed = useApp((s) => s.sidebarCollapsed)
+
+  useTextContextMenu()
 
   useEffect(() => {
     void init()

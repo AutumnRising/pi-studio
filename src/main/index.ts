@@ -656,6 +656,29 @@ function registerIpc(): void {
     if (!trusted(event)) throw new Error('untrusted sender')
     clipboard.writeText(String(text ?? ''))
   })
+  // 右键菜单的剪贴/粘贴：交给 Electron 自己的编辑命令，
+  // 这样浏览器会走原生编辑管线，受控输入框（React 的 onChange）也能正常同步，
+  // 撤销栈和选区的行为与 Ctrl+X/C/V 完全一致。
+  ipcMain.handle('edit:command', async (event, action: string) => {
+    if (!trusted(event)) throw new Error('untrusted sender')
+    const contents = event.sender
+    switch (action) {
+      case 'cut':
+        contents.cut()
+        break
+      case 'copy':
+        contents.copy()
+        break
+      case 'paste':
+        contents.paste()
+        break
+      case 'selectAll':
+        contents.selectAll()
+        break
+      default:
+        throw new Error(`未知的编辑命令：${action}`)
+    }
+  })
   ipcMain.handle('settings:get', async (event) => {
     if (!trusted(event)) throw new Error('untrusted sender')
     return getSettings()

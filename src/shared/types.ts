@@ -743,6 +743,10 @@ export interface WindowApi {
     /** 写入系统剪贴板（走主进程，不依赖 Web Clipboard 权限） */
     write: (text: string) => Promise<void>
   }
+  edit: {
+    /** 执行原生编辑命令：剪切 / 复制 / 粘贴 / 全选（右键菜单用） */
+    command: (action: 'cut' | 'copy' | 'paste' | 'selectAll') => Promise<void>
+  }
   app: {
     bootstrap: () => Promise<BootstrapData>
     openExternal: (url: string) => Promise<void>

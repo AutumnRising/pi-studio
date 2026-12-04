@@ -18,6 +18,9 @@ const api: WindowApi = {
   clipboard: {
     write: (text) => ipcRenderer.invoke('clipboard:write', text)
   },
+  edit: {
+    command: (action) => ipcRenderer.invoke('edit:command', action)
+  },
   app: {
     bootstrap: () => ipcRenderer.invoke('app:bootstrap'),
     openExternal: (url) => ipcRenderer.invoke('app:open-external', url),

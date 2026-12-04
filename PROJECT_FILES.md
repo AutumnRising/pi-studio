@@ -124,6 +124,7 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 | `lib/utils.ts` | `cn`、`formatTokens/formatCost`、`timeAgo/formatClock`、`shortPath/baseName`、`uid`、`PANE_COLORS/nextPaneColor`、`truncate`、`extractText/extractThinking/extractToolCalls`（兼容 pi 的 content block）、`toolSummary`、`diffStats` |
 | `lib/Markdown.tsx` | `react-markdown` + `remark-gfm`；自定义 `CodeBlock`（highlight.js 高亮 + 复制按钮）、外链走系统浏览器 |
 | `lib/systemPrompt.ts` | `buildSystemPromptSnapshot`：按 pi 的规则回放 system 消息（`sections` patch、`toolsAdded/toolsRemoved`），输出带中文标签的提示词分段与工具声明；`captureSystemPrompt` 通过 `pi.command(get_messages)` 读取当前 pane |
+| `lib/useTextContextMenu.tsx` | 全局右键菜单（`App` 挂一次）：可编辑元素给「剪切 / 复制 / 粘贴 / 全选」，只读文本给「复制选中文字 / 复制这段文字」。Electron 默认不弹系统菜单，这里用 document 级 `contextmenu` 兜住所有没被组件自己接管的位置（对话正文、工具输出、上下文文档、文件预览…）；已调用 `openContextMenu` 的组件（消息气泡、侧栏、项目菜单）事件已 `preventDefault`，不会叠两层。编辑类动作走 `edit:command` 让 Electron 执行原生编辑命令，受控输入框的 React 状态与撤销栈都能同步 |
 
 ### 5.3 壳层组件
 
