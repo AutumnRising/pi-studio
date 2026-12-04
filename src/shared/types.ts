@@ -830,7 +830,6 @@ export interface WindowApi {
     save: (request: ContextSaveRequest) => Promise<ContextDocsSnapshot>
   }
   models: {
-    setDefault: (provider: string, modelId: string) => Promise<void>
     /** 新增或更新 provider（同时保存本地服务启动配置），返回最新 provider 列表 */
     saveProvider: (draft: ProviderDraft) => Promise<ProviderConfig[]>
     /** 移除 models.json 中的 provider 覆盖项，并清理本地服务配置 */

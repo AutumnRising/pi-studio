@@ -286,7 +286,7 @@ export function HomePage(): React.JSX.Element {
             <span>
               <div className="q-title">模型配置</div>
               <div className="q-desc">
-                {providers.length} 个 Provider · {activeModel ? '可切换默认模型' : '尚未配置模型'}
+                {providers.length} 个 Provider · {activeModel ? '新建对话沿用上次模型' : '尚未配置模型'}
               </div>
             </span>
           </button>

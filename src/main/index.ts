@@ -302,22 +302,6 @@ async function bootstrap(): Promise<BootstrapData> {
   }
 }
 
-async function setDefaultModel(provider: string, modelId: string): Promise<void> {
-  const file = piSettingsFile()
-  let data: Record<string, unknown> = {}
-  try {
-    data = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
-  } catch {
-    data = {}
-  }
-  try {
-    await writeFile(`${file}.bak-pistudio-${Date.now()}`, JSON.stringify(data, null, 2), 'utf8')
-  } catch {
-    // first run: nothing to back up
-  }
-  await writeFile(file, `${JSON.stringify({ ...data, defaultProvider: provider, defaultModel: modelId }, null, 2)}\n`, 'utf8')
-}
-
 async function readDefaultProvider(): Promise<string | undefined> {
   try {
     const data = JSON.parse(await readFile(piSettingsFile(), 'utf8')) as { defaultProvider?: string }
@@ -795,10 +779,6 @@ function registerIpc(): void {
   ipcMain.handle('remote:sakura-checkin', async (event) => {
     if (!trusted(event)) throw new Error('untrusted sender')
     return remoteManager.sakuraCheckin()
-  })
-  ipcMain.handle('models:set-default', async (event, provider: string, modelId: string) => {
-    if (!trusted(event)) throw new Error('untrusted sender')
-    await setDefaultModel(provider, modelId)
   })
   // 模型配置：provider / 模型增删改、连通性探测、本地服务生命周期
   ipcMain.handle('models:save-provider', async (event, draft: ProviderDraft) => {

@@ -655,13 +655,11 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+button.model-chip {
   cursor: pointer;
 }
-.model-chip:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.model-chip.default {
+button.model-chip:hover {
   background: var(--accent-soft);
   color: var(--accent);
 }

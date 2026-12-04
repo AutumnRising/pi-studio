@@ -174,19 +174,6 @@ export function ModelsPage(): React.JSX.Element {
     }
   }, [tab, piInfo?.modelsFile])
 
-  const setDefault = async (provider: ProviderConfig, modelId: string): Promise<void> => {
-    setPending(`${provider.id}/${modelId}`)
-    try {
-      await window.piStudio.models.setDefault(provider.id, modelId)
-      toast('success', `已把默认模型设为 ${modelId}`)
-      await refreshAll()
-    } catch (error) {
-      toast('error', `设置失败：${error instanceof Error ? error.message : String(error)}`)
-    } finally {
-      setPending(null)
-    }
-  }
-
   const serviceAction = async (provider: ProviderConfig, action: 'start' | 'stop'): Promise<void> => {
     setPending(`svc:${provider.id}`)
     try {
@@ -307,12 +294,11 @@ export function ModelsPage(): React.JSX.Element {
   }
 
   const renderProvider = (provider: ProviderConfig): React.ReactNode => {
-    const isDefault = piInfo?.defaultProvider === provider.id
     const probeState = probes[provider.id]
     return (
       <div
         key={provider.id}
-        className={cn('mp-card', isDefault && 'is-default')}
+        className="mp-card"
         onContextMenu={(event) =>
           openContextMenu(
             event,
@@ -382,11 +368,6 @@ export function ModelsPage(): React.JSX.Element {
                 <span className="chip gray">pi 内置</span>
               )}
               {provider.local && <span className="chip accent">本地</span>}
-              {isDefault && (
-                <span className="chip green">
-                  <Check size={9} /> 默认
-                </span>
-              )}
             </div>
             <div className="mp-url mono" title={provider.baseUrl}>
               {provider.baseUrl || '使用 pi 内置地址'}
@@ -437,20 +418,16 @@ export function ModelsPage(): React.JSX.Element {
         {renderService(provider)}
 
         <div className="model-chips">
-          {provider.models.slice(0, 16).map((model) => {
-            const active = piInfo?.defaultProvider === provider.id && piInfo?.defaultModel === model.id
-            return (
-              <button
-                key={model.id}
-                className={cn('model-chip', active && 'default')}
-                title={`${model.id}\n上下文 ${formatTokens(model.contextWindow)} · 输出 ${formatTokens(model.maxTokens)}${model.fromFile ? '\n点击设为默认' : ''}`}
-                onClick={() => void setDefault(provider, model.id)}
-              >
-                {pending === `${provider.id}/${model.id}` ? <span className="spinner" /> : <CircleDot size={9} />}
-                {model.name || model.id}
-              </button>
-            )
-          })}
+          {provider.models.slice(0, 16).map((model) => (
+            <span
+              key={model.id}
+              className="model-chip"
+              title={`${model.id}\n上下文 ${formatTokens(model.contextWindow)} · 输出 ${formatTokens(model.maxTokens)}`}
+            >
+              <CircleDot size={9} />
+              {model.name || model.id}
+            </span>
+          ))}
           {provider.models.length > 16 && <span className="model-chip">+{provider.models.length - 16}</span>}
           {provider.models.length === 0 && (
             <button className="model-chip" onClick={() => setModelDialog({ open: true, provider })}>
@@ -483,13 +460,12 @@ export function ModelsPage(): React.JSX.Element {
           </span>
           <span>
             <div className="t">
-              当前默认模型：
-              <span className="mono">
-                {piInfo?.defaultProvider ? `${piInfo.defaultProvider}/${piInfo.defaultModel ?? ''}` : '未设置（使用 pi 的启动选择）'}
-              </span>
+              新建对话沿用上次使用的模型：
+              <span className="mono">{settings.lastModel || '尚未记录（使用 pi 的启动选择）'}</span>
             </div>
             <div className="s">
-              模型来自 <span className="mono">{piInfo?.modelsFile || '~/.pi/agent/models.json'}</span>
+              在输入框切换模型会同步更新这里，连不上时自动切到其它可用的本地模型。模型来自{' '}
+              <span className="mono">{piInfo?.modelsFile || '~/.pi/agent/models.json'}</span>
               ；本地服务的启动脚本保存在 Pi Studio 设置中，模型的压缩阈值写入 pi 的{' '}
               <span className="mono">settings.json</span>，两者都不会混进 <span className="mono">models.json</span>。
             </div>
@@ -504,7 +480,7 @@ export function ModelsPage(): React.JSX.Element {
             <div className="mp-toolbar">
               <div className="mp-toolbar-text">
                 <strong>Provider</strong>
-                <span>远程 API 与本地模型服务都在这里管理；点击模型芯片可设为默认。</span>
+                <span>远程 API 与本地模型服务都在这里管理；新建对话沿用上次在输入框选中的模型。</span>
               </div>
               <button className="btn primary sm" onClick={() => setProviderDialog({ open: true })}>
                 <Plus size={12} /> 添加 Provider
@@ -570,7 +546,6 @@ export function ModelsPage(): React.JSX.Element {
                     </button>
                   </div>
                   {models.map((model) => {
-                    const active = piInfo?.defaultProvider === model.provider && piInfo?.defaultModel === model.id
                     return (
                       <div className="mp-model-row" key={model.key}>
                         <span className="mp-logo sm">
@@ -607,11 +582,6 @@ export function ModelsPage(): React.JSX.Element {
                                 采样
                               </span>
                             )}
-                            {active && (
-                              <span className="chip green">
-                                <Check size={9} /> 默认
-                              </span>
-                            )}
                           </div>
                           <div className="mp-url">
                             上下文 {formatTokens(model.contextWindow)} · 输出 {formatTokens(model.maxTokens)} · $
@@ -619,9 +589,6 @@ export function ModelsPage(): React.JSX.Element {
                           </div>
                         </div>
                         <div className="mp-card-actions">
-                          <button className="btn outline sm" onClick={() => void setDefault(provider, model.id)}>
-                            {pending === model.key ? <span className="spinner" /> : <Check size={11} />} 设为默认
-                          </button>
                           <button
                             className="icon-button tiny"
                             title="编辑模型"
@@ -665,11 +632,6 @@ export function ModelsPage(): React.JSX.Element {
                         <div className="mp-url">
                           上下文 {formatTokens(model.contextWindow)} · 输出 {formatTokens(model.maxTokens)}
                         </div>
-                      </div>
-                      <div className="mp-card-actions">
-                        <button className="btn outline sm" onClick={() => void setDefault(model.providerRef, model.id)}>
-                          <Check size={11} /> 设为默认
-                        </button>
                       </div>
                     </div>
                   ))}

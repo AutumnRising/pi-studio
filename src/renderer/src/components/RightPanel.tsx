@@ -46,7 +46,7 @@ function CtxTab({ pane }: { pane: Pane }): React.JSX.Element {
           </div>
           <div className="kv">
             <span className="k">模型</span>
-            <span className="v">{pane.model?.name || pane.model?.id || '默认模型'}</span>
+            <span className="v">{pane.model?.name || pane.model?.id || '未选择模型'}</span>
           </div>
           <div className="kv">
             <span className="k">思考等级</span>

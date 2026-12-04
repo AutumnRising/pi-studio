@@ -83,7 +83,6 @@ const api: WindowApi = {
     save: (request) => ipcRenderer.invoke('context:save', request)
   },
   models: {
-    setDefault: (provider, modelId) => ipcRenderer.invoke('models:set-default', provider, modelId),
     saveProvider: (draft) => ipcRenderer.invoke('models:save-provider', draft),
     deleteProvider: (id) => ipcRenderer.invoke('models:delete-provider', id),
     saveModel: (providerId, draft) => ipcRenderer.invoke('models:save-model', providerId, draft),
