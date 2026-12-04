@@ -1043,7 +1043,12 @@ export class RemoteManager {
     const command: PiRecord = { type: 'prompt', message: text }
     if (images.length) command.images = images
     // 带图时 pi 要先按模型限制缩放，给足时间
-    const response = await this.deps.pi.command(paneId, command, images.length ? 90_000 : 30_000)
+    let response = await this.deps.pi.command(paneId, command, images.length ? 90_000 : 30_000)
+    // 电脑上可能正跑着上一轮（手机看到的 streaming 与 pi 真实状态未必同步），
+    // pi 会以 "Agent is already processing" 直接拒掉。补上 streamingBehavior 排队重发。
+    if (response && response.success === false && /already processing/iu.test(String(response.error ?? ''))) {
+      response = await this.deps.pi.command(paneId, { ...command, streamingBehavior: 'followUp' }, 30_000)
+    }
     if (response && response.success === false) throw new Error(String(response.error ?? 'pi 拒绝了该消息'))
     this.registry.patch(paneId, { streaming: true, status: 'thinking' })
     void this.pushPane(paneId)

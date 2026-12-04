@@ -837,6 +837,8 @@ export const useApp = create<AppState>((set, get) => ({
     const pane = get().panes.find((p) => p.id === paneId)
     if (!pane || !text.trim()) return
     const trimmed = text.trim()
+    const appended = !pane.streaming
+    const localId = uid('local')
     set((state) => ({
       panes: state.panes.map((p) =>
         p.id === paneId
@@ -845,12 +847,12 @@ export const useApp = create<AppState>((set, get) => ({
               draft: '',
               status: p.streaming ? p.status : 'thinking',
               activityAt: Date.now(),
-              messages: p.streaming
-                ? p.messages
-                : [
+              messages: appended
+                ? [
                     ...p.messages,
-                    { id: uid('local'), role: 'user' as const, text: trimmed, timestamp: Date.now() }
-                  ],
+                    { id: localId, role: 'user' as const, text: trimmed, timestamp: Date.now() }
+                  ]
+                : p.messages,
               title: p.title === '新对话' ? truncate(trimmed, 44) : p.title
             }
           : p
@@ -859,12 +861,36 @@ export const useApp = create<AppState>((set, get) => ({
     try {
       const command: Record<string, unknown> = { type: 'prompt', message: trimmed }
       if (pane.streaming) command.streamingBehavior = 'steer'
-      const response = await window.piStudio.pi.command(paneId, command, 30_000)
+      let response = await window.piStudio.pi.command(paneId, command, 30_000)
+      // 渲染层的 streaming 可能和 pi 的真实状态错开（agent_end 与 agent_settled 之间、
+      // 或者刚中止还在收尾），这时 pi 直接以 "Agent is already processing" 拒掉消息。
+      // 这不是故障：补上 streamingBehavior 重发一次，让它排在当前回合之后。
+      if (!response.success && /already processing/i.test(String(response.error ?? ''))) {
+        response = await window.piStudio.pi.command(
+          paneId,
+          { ...command, streamingBehavior: 'followUp' },
+          30_000
+        )
+        if (response.success) get().toast('info', 'agent 仍在处理上一条消息，这条已排队')
+      }
       if (!response.success) throw new Error(response.error || 'pi 拒绝了该消息')
     } catch (error) {
-      get().toast('error', `发送失败：${error instanceof Error ? error.message : String(error)}`)
+      const message = error instanceof Error ? error.message : String(error)
+      get().toast('error', `发送失败：${message}`)
+      // 发送被拒不等于连接断了：不要把 pane 标成 error（那会显示「连接已中断」并挡住后续发送），
+      // 把没发出去的内容放回输入框，避免用户重打。
       set((state) => ({
-        panes: state.panes.map((p) => (p.id === paneId ? { ...p, status: 'error', error: String(error) } : p))
+        panes: state.panes.map((p) =>
+          p.id === paneId
+            ? {
+                ...p,
+                messages: appended ? p.messages.filter((m) => m.id !== localId) : p.messages,
+                draft: p.draft || trimmed,
+                status: p.streaming ? p.status : 'idle',
+                error: undefined
+              }
+            : p
+        )
       }))
     }
   },
