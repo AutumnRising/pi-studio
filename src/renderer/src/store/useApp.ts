@@ -111,6 +111,7 @@ interface AppState {
   setLayout: (layout: PaneLayout) => void
   setDraft: (paneId: string, draft: string) => void
   sendPrompt: (paneId: string, text: string) => Promise<void>
+  cancelQueueItem: (paneId: string, kind: 'steering' | 'followUp', index: number) => Promise<void>
   stopPane: (paneId: string) => Promise<void>
   setPaneModel: (paneId: string, modelKey: string, options?: { quiet?: boolean }) => Promise<void>
   setPaneThinking: (paneId: string, level: string) => Promise<void>
@@ -905,6 +906,66 @@ export const useApp = create<AppState>((set, get) => ({
             : p
         )
       }))
+    }
+  },
+
+  // 撤回排队中的消息：pi 只提供「清空整条队列」，所以先 clear_queue 拿回权威快照，
+  // 再把要保留的按原类型、原顺序重新入队，被撤回的那条放回输入框供修改后重发。
+  cancelQueueItem: async (paneId, kind, index) => {
+    const pane = get().panes.find((p) => p.id === paneId)
+    if (!pane) return
+    const target = pane.queue[kind][index]
+    if (target === undefined) return
+    const recallToDraft = (text: string): void => {
+      set((state) => ({
+        panes: state.panes.map((p) =>
+          p.id === paneId
+            ? { ...p, draft: p.draft.trim() ? `${p.draft.trim()}\n\n${text}` : text }
+            : p
+        )
+      }))
+    }
+    try {
+      const response = await window.piStudio.pi.command(paneId, { type: 'clear_queue' }, 15_000)
+      if (!response.success) throw new Error(response.error || 'pi 拒绝了撤回')
+      const data = (response.data ?? {}) as { steering?: unknown; followUp?: unknown }
+      const steering = Array.isArray(data.steering) ? data.steering.map(String) : pane.queue.steering
+      const followUp = Array.isArray(data.followUp) ? data.followUp.map(String) : pane.queue.followUp
+      const own = kind === 'steering' ? [...steering] : [...followUp]
+      const at = own.indexOf(target)
+      // 不在快照里说明它在清空前已经被 agent 取走了，收不回来
+      if (at === -1) {
+        set((state) => ({
+          panes: state.panes.map((p) => (p.id === paneId ? { ...p, queue: { steering, followUp } } : p))
+        }))
+        get().toast('info', '这条消息已经开始处理，无法撤回')
+        return
+      }
+      own.splice(at, 1)
+      const nextSteering = kind === 'steering' ? own : steering
+      const nextFollowUp = kind === 'followUp' ? own : followUp
+      // 先把要保留的放回队列（steer 中途插话、follow_up 排在本回合之后）
+      const failed: string[] = []
+      for (const message of nextSteering) {
+        const r = await window.piStudio.pi.command(paneId, { type: 'steer', message }, 20_000)
+        if (!r.success) failed.push(message)
+      }
+      for (const message of nextFollowUp) {
+        const r = await window.piStudio.pi.command(paneId, { type: 'follow_up', message }, 20_000)
+        if (!r.success) failed.push(message)
+      }
+      set((state) => ({
+        panes: state.panes.map((p) => (p.id === paneId ? { ...p, queue: { steering: nextSteering, followUp: nextFollowUp } } : p))
+      }))
+      recallToDraft(target)
+      if (failed.length > 0) {
+        get().toast('error', `有 ${failed.length} 条排队消息没能重新入队，已放回输入框`)
+        for (const message of failed) recallToDraft(message)
+      } else {
+        get().toast('success', '已撤回，内容放回输入框，可修改后重发')
+      }
+    } catch (error) {
+      get().toast('error', `撤回失败：${error instanceof Error ? error.message : String(error)}`)
     }
   },
 

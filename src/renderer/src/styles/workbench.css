@@ -880,9 +880,37 @@
 }
 .queue-box .q-item {
   color: var(--text-2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.queue-box .q-text {
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.queue-box .q-recall {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 16px;
+  cursor: pointer;
+  opacity: 0.75;
+  transition: opacity 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.queue-box .q-item:hover .q-recall,
+.queue-box .q-recall:focus-visible {
+  opacity: 1;
+}
+.queue-box .q-recall:hover {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .pane-note {

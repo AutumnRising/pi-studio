@@ -213,7 +213,15 @@ export function MessageList({ pane, onStop }: { pane: Pane; onStop: () => void }
     () => (pane.live?.toolCalls ?? []).map((call) => pane.tools[call.id]).filter(Boolean),
     [pane.live?.toolCalls, pane.tools]
   )
-  const queue = [...pane.queue.steering, ...pane.queue.followUp]
+  const cancelQueueItem = useApp((s) => s.cancelQueueItem)
+  // 两类队列合并展示，序号连续；kind/index 指回各自队列，用于撤回
+  const queue: { text: string; kind: 'steering' | 'followUp'; index: number; no: number }[] = []
+  pane.queue.steering.forEach((text, index) => {
+    queue.push({ text, kind: 'steering', index, no: queue.length + 1 })
+  })
+  pane.queue.followUp.forEach((text, index) => {
+    queue.push({ text, kind: 'followUp', index, no: queue.length + 1 })
+  })
 
   return (
     <div className="thread">
@@ -265,9 +273,19 @@ export function MessageList({ pane, onStop }: { pane: Pane; onStop: () => void }
       {queue.length > 0 && (
         <div className="queue-box">
           <div className="q-label">排队中的消息</div>
-          {queue.map((item, index) => (
-            <div key={index} className="q-item">
-              {index + 1}. {item}
+          {queue.map((item) => (
+            <div key={`${item.kind}-${item.index}`} className="q-item">
+              <span className="q-text">
+                {item.no}. {item.text}
+              </span>
+              <button
+                type="button"
+                className="q-recall"
+                title="撤回并放回输入框（可修改后重发）"
+                onClick={() => void cancelQueueItem(pane.id, item.kind, item.index)}
+              >
+                撤回
+              </button>
             </div>
           ))}
         </div>
