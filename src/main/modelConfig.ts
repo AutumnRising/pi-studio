@@ -327,11 +327,26 @@ export async function probeProvider(providerId: string, timeoutMs = 8_000): Prom
     }
     return { ok: true, status: response.status, latencyMs, models }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    // Node 的 fetch 只会抛一句 "fetch failed"，真正的原因在 cause.code 里
+    const err = error as { message?: string; cause?: { code?: string; message?: string } }
+    const message = err.message ?? String(error)
+    const code = err.cause?.code ?? ''
+    const reason =
+      code === 'ECONNREFUSED'
+        ? '连接被拒绝，服务未启动'
+        : code === 'ENOTFOUND' || code === 'EAI_AGAIN'
+          ? '域名解析失败'
+          : code === 'ECONNRESET'
+            ? '连接被重置'
+            : code === 'EHOSTUNREACH' || code === 'ENETUNREACH'
+              ? '网络不可达'
+              : ''
     return {
       ok: false,
       models: [],
-      error: /abort/iu.test(message) ? `连接超时（${Math.round(timeoutMs / 1000)} 秒）` : message.includes('ECONNREFUSED') ? '连接被拒绝，服务未启动' : message
+      error:
+        reason ||
+        (/abort/iu.test(message) ? `连接超时（${Math.round(timeoutMs / 1000)} 秒）` : message.includes('ECONNREFUSED') ? '连接被拒绝，服务未启动' : err.cause?.message || message)
     }
   } finally {
     clearTimeout(timer)
