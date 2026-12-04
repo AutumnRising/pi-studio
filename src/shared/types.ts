@@ -764,6 +764,10 @@ export interface WindowApi {
     reloadBootstrap: () => Promise<BootstrapData>
     onMenuCommand: (cb: (command: MenuCommand) => void) => () => void
   }
+  /** 远程图片：file:// 页面被网络策略拦住，由主进程代取并转成 data URL */
+  image: {
+    remote: (url: string) => Promise<string>
+  }
   projects: {
     add: (path: string) => Promise<Project>
     touch: (id: string) => Promise<void>

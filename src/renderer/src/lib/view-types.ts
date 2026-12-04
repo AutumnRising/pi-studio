@@ -18,6 +18,8 @@ export interface ToolState {
   isError: boolean
   durationMs?: number
   startedAt: number
+  /** 工具结果里的图片（读图工具），data URI 或 pi-image:// 地址 */
+  images?: string[]
 }
 
 export interface ChatMessage {
@@ -29,6 +31,8 @@ export interface ChatMessage {
   timestamp: number
   model?: string
   provider?: string
+  /** 消息内容里的图片块，data URI 或 pi-image:// 地址 */
+  images?: string[]
   usage?: {
     input: number
     output: number

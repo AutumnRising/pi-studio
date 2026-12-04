@@ -1,5 +1,6 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, Notification, shell } from 'electron'
-import { dirname, join } from 'node:path'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, protocol, shell } from 'electron'
+import { dirname, extname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { existsSync, mkdirSync } from 'node:fs'
 import { readFile, writeFile, mkdir, readdir, rmdir } from 'node:fs/promises'
 import type {
@@ -64,6 +65,15 @@ let terminalManager: TerminalManager
 let remoteManager: RemoteManager
 
 const isDev = !app.isPackaged
+
+/**
+ * 对话里的本地图片走专用协议：渲染进程是 file://，CSP 只放行 'self' / data: / blob:，
+ * 直接写 file:///C:/x.png 会被拦掉。这里必须早于 app ready 注册。
+ */
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'pi-image', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+])
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif', '.ico', '.svg'])
 
 /** 关闭窗口收进托盘：缓存开关，避免每次 close 都异步读盘 */
 let closeToTray = false
@@ -640,6 +650,27 @@ function registerIpc(): void {
     if (!trusted(event)) throw new Error('untrusted sender')
     clipboard.writeText(String(text ?? ''))
   })
+  // file:// 页面加载 http 图片会被 Chromium 的网络策略拦掉（命令行开关也无效），
+  // 这里由主进程代取，转成 data URL 交给渲染层。只放行 http(s) 与图片类型，限 24MB。
+  ipcMain.handle('image:remote', async (event, rawUrl: string) => {
+    if (!trusted(event)) throw new Error('untrusted sender')
+    let target: URL
+    try {
+      target = new URL(String(rawUrl))
+    } catch {
+      throw new Error('图片地址无效')
+    }
+    if (!/^https?:$/u.test(target.protocol)) throw new Error('只支持 http / https 图片')
+    const response = await net.fetch(target.toString(), {
+      headers: { 'user-agent': 'Mozilla/5.0 (Pi Studio)', accept: 'image/*' }
+    })
+    if (!response.ok) throw new Error(`图片下载失败（HTTP ${response.status}）`)
+    const mime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
+    if (!mime.startsWith('image/')) throw new Error('该地址不是图片')
+    const buffer = Buffer.from(await response.arrayBuffer())
+    if (buffer.length > 24 * 1024 * 1024) throw new Error('图片超过 24MB')
+    return `data:${mime};base64,${buffer.toString('base64')}`
+  })
   // 右键菜单的剪贴/粘贴：交给 Electron 自己的编辑命令，
   // 这样浏览器会走原生编辑管线，受控输入框（React 的 onChange）也能正常同步，
   // 撤销栈和选区的行为与 Ctrl+X/C/V 完全一致。
@@ -865,6 +896,20 @@ async function main(): Promise<void> {
   })
 
   await app.whenReady()
+  // 对话里的本地图片：pi-image://local/?p=<编码后的绝对路径> → 读磁盘。
+  // 盘符不能出现在路径里（URL 会把它当主机名），所以整条路径放在查询参数。
+  protocol.handle('pi-image', async (request) => {
+    try {
+      const target = new URL(request.url).searchParams.get('p')
+      if (!target) return new Response('bad request', { status: 400 })
+      if (!IMAGE_EXTENSIONS.has(extname(target).toLowerCase()) || !existsSync(target)) {
+        return new Response('not found', { status: 404 })
+      }
+      return await net.fetch(pathToFileURL(target).toString())
+    } catch {
+      return new Response('bad request', { status: 400 })
+    }
+  })
   // AUMID 决定 Windows 的任务栏分组与图标缓存，必须和应用清单里的 appId 一致。
   // 改过 appId 的历史版本会把这个 ID 和 Electron 默认图标绑在图标缓存里，换新 ID 才会立刻刷新。
   app.setAppUserModelId('com.pistudio.desktop')

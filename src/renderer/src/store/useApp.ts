@@ -20,6 +20,7 @@ import type {
 } from '@shared/types'
 import type { AppRoute, ChatMessage, Pane, PaneLayout, PendingUi, SessionStats, ToolState } from '../lib/view-types'
 import { extractText, extractThinking, extractToolCalls, nextPaneColor, pathKey, truncate, uid } from '../lib/utils'
+import { imageBlocksOf } from '../lib/images'
 import { isLocalEndpoint } from '../lib/endpoint'
 
 interface FileViewerState {
@@ -213,21 +214,30 @@ function normalizeMessages(raw: any[]): { messages: ChatMessage[]; tools: Record
     if (msg.role === 'system') continue
     if (msg.role === 'user') {
       const text = extractText(msg.content)
-      if (!text.trim()) continue
-      messages.push({ id: uid('u'), role: 'user', text, timestamp: Number(msg.timestamp) || Date.now() })
+      const images = imageBlocksOf(msg.content)
+      if (!text.trim() && images.length === 0) continue
+      messages.push({
+        id: uid('u'),
+        role: 'user',
+        text,
+        images: images.length ? images : undefined,
+        timestamp: Number(msg.timestamp) || Date.now()
+      })
       continue
     }
     if (msg.role === 'assistant') {
       const text = extractText(msg.content)
       const thinking = extractThinking(msg.content)
       const toolCalls = extractToolCalls(msg.content)
-      if (!text.trim() && !thinking.trim() && toolCalls.length === 0) continue
+      const images = imageBlocksOf(msg.content)
+      if (!text.trim() && !thinking.trim() && toolCalls.length === 0 && images.length === 0) continue
       messages.push({
         id: uid('a'),
         role: 'assistant',
         text,
         thinking: thinking || undefined,
         toolCalls: toolCalls.length ? toolCalls : undefined,
+        images: images.length ? images : undefined,
         timestamp: Number(msg.timestamp) || Date.now(),
         model: msg.model,
         provider: msg.provider,
@@ -261,12 +271,14 @@ function normalizeMessages(raw: any[]): { messages: ChatMessage[]; tools: Record
     }
     if (msg.role === 'toolResult') {
       const output = extractText(msg.content)
+      const images = imageBlocksOf(msg.content)
       tools[msg.toolCallId] = {
         id: msg.toolCallId,
         name: msg.toolName,
         args: tools[msg.toolCallId]?.args ?? {},
         status: msg.isError ? 'error' : 'done',
         output,
+        images: images.length ? images : undefined,
         details: msg.details,
         isError: Boolean(msg.isError),
         startedAt: tools[msg.toolCallId]?.startedAt ?? Date.now()
@@ -1089,18 +1101,32 @@ export const useApp = create<AppState>((set, get) => ({
         if (!msg) break
         if (msg.role === 'user') {
           const text = extractText(msg.content)
-          if (!text.trim()) break
+          const images = imageBlocksOf(msg.content)
+          if (!text.trim() && images.length === 0) break
           patchPane((p) => {
             const last = p.messages[p.messages.length - 1]
             if (last?.role === 'user' && last.text.trim() === text.trim()) {
-              return { ...p, messages: [...p.messages.slice(0, -1), { ...last, timestamp: Number(msg.timestamp) || last.timestamp }] }
+              return {
+                ...p,
+                messages: [
+                  ...p.messages.slice(0, -1),
+                  { ...last, text, images: images.length ? images : last.images, timestamp: Number(msg.timestamp) || last.timestamp }
+                ]
+              }
             }
-            return { ...p, messages: [...p.messages, { id: uid('u'), role: 'user', text, timestamp: Number(msg.timestamp) || Date.now() }] }
+            return {
+              ...p,
+              messages: [
+                ...p.messages,
+                { id: uid('u'), role: 'user', text, images: images.length ? images : undefined, timestamp: Number(msg.timestamp) || Date.now() }
+              ]
+            }
           })
         } else if (msg.role === 'assistant') {
           const text = extractText(msg.content)
           const thinking = extractThinking(msg.content)
           const toolCalls = extractToolCalls(msg.content)
+          const images = imageBlocksOf(msg.content)
           const usage = msg.usage
           patchPane((p) => {
             const tools = { ...p.tools }
@@ -1122,6 +1148,7 @@ export const useApp = create<AppState>((set, get) => ({
                   text,
                   thinking: thinking || undefined,
                   toolCalls: toolCalls.length ? toolCalls : undefined,
+                  images: images.length ? images : undefined,
                   timestamp: Number(msg.timestamp) || Date.now(),
                   model: msg.model,
                   provider: msg.provider,
@@ -1144,6 +1171,7 @@ export const useApp = create<AppState>((set, get) => ({
             }
           })
         } else if (msg.role === 'toolResult') {
+          const images = imageBlocksOf(msg.content)
           patchPane((p) => ({
             ...p,
             tools: {
@@ -1154,6 +1182,7 @@ export const useApp = create<AppState>((set, get) => ({
                 args: p.tools[msg.toolCallId]?.args ?? {},
                 status: msg.isError ? 'error' : 'done',
                 output: extractText(msg.content),
+                images: images.length ? images : undefined,
                 details: msg.details,
                 isError: Boolean(msg.isError),
                 startedAt: p.tools[msg.toolCallId]?.startedAt ?? Date.now()
@@ -1203,6 +1232,7 @@ export const useApp = create<AppState>((set, get) => ({
         patchPane((p) => {
           const existing = p.tools[event.toolCallId]
           const output = extractText(event.result?.content)
+          const images = imageBlocksOf(event.result?.content)
           return {
             ...p,
             tools: {
@@ -1213,6 +1243,7 @@ export const useApp = create<AppState>((set, get) => ({
                 args: event.args ?? existing?.args ?? {},
                 status: event.isError ? 'error' : 'done',
                 output: output || existing?.output || '',
+                images: images.length ? images : existing?.images,
                 details: event.result?.details,
                 isError: Boolean(event.isError),
                 durationMs: event.durationMs,

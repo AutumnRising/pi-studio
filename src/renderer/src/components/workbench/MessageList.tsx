@@ -7,6 +7,7 @@ import { Markdown } from '../../lib/Markdown'
 import { useApp } from '../../store/useApp'
 import { openContextMenu } from '../../store/contextMenu'
 import { ToolCard } from './ToolCard'
+import { ImageGrid } from '../ImageGrid'
 import { PiMark } from '../Logo'
 
 function ThinkingBlock({ text, live }: { text: string; live?: boolean }): React.JSX.Element {
@@ -146,6 +147,7 @@ function MessageRow({ message, pane }: { message: ChatMessage; pane: Pane }): Re
             <span>{formatClock(message.timestamp)}</span>
           </div>
           <div className="msg-body">{message.text}</div>
+          {message.images?.length ? <ImageGrid images={message.images} /> : null}
           <MessageActions message={message} pane={pane} />
         </div>
         <div className="msg-avatar user">你</div>
@@ -167,9 +169,10 @@ function MessageRow({ message, pane }: { message: ChatMessage; pane: Pane }): Re
         {message.thinking && <ThinkingBlock text={message.thinking} />}
         {message.text && (
           <div className="msg-body">
-            <Markdown text={message.text} />
+            <Markdown text={message.text} basePath={pane.projectPath} />
           </div>
         )}
+        {message.images?.length ? <ImageGrid images={message.images} /> : null}
         {message.error && <div className="msg-error">{message.error}</div>}
         {tools.length > 0 && (
           <div className="msg-tools">
@@ -235,7 +238,7 @@ export function MessageList({ pane, onStop }: { pane: Pane; onStop: () => void }
             {pane.live.thinking && <ThinkingBlock text={pane.live.thinking} live />}
             {pane.live.text && (
               <div className="msg-body">
-                <Markdown text={pane.live.text} />
+                <Markdown text={pane.live.text} basePath={pane.projectPath} />
                 <span className="caret" />
               </div>
             )}

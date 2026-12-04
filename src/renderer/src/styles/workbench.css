@@ -1429,3 +1429,86 @@
   resize: vertical;
   user-select: text;
 }
+
+/* ---------- 对话里的图片 ---------- */
+.image-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+.image-thumb {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface-2);
+  line-height: 0;
+  max-width: 260px;
+  cursor: zoom-in;
+}
+.image-thumb img {
+  display: block;
+  max-width: 100%;
+  max-height: 200px;
+  object-fit: contain;
+}
+.image-thumb:hover {
+  border-color: var(--accent-border);
+}
+.tool-images {
+  margin: 0;
+  padding: 7px 10px 9px;
+  border-top: 1px solid var(--border);
+}
+.md-image {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  margin: 7px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: zoom-in;
+  object-fit: contain;
+}
+.md-image-fallback {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 34px;
+  background: rgb(10 10 14 / 84%);
+  cursor: zoom-out;
+}
+.image-lightbox img {
+  max-width: 94vw;
+  max-height: 92vh;
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
+  cursor: default;
+}
+.image-lightbox-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 16%);
+  color: #fff;
+  cursor: pointer;
+}
+.image-lightbox-close:hover {
+  background: rgb(255 255 255 / 28%);
+}

@@ -22,14 +22,16 @@ const api: WindowApi = {
     command: (action) => ipcRenderer.invoke('edit:command', action)
   },
   app: {
-    bootstrap: () => ipcRenderer.invoke('app:bootstrap'),
-    openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
+    bootstrap: () => ipcRenderer.invoke('app:bootstrap'),    openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
     showItemInFolder: (path) => ipcRenderer.invoke('app:show-item', path),
     openPath: (path) => ipcRenderer.invoke('app:open-path', path),
     pickFolder: (title) => ipcRenderer.invoke('app:pick-folder', title),
     pickFiles: (title) => ipcRenderer.invoke('app:pick-files', title),
     reloadBootstrap: () => ipcRenderer.invoke('app:reload-bootstrap'),
     onMenuCommand: (cb) => subscribe<MenuCommand>('menu:command', cb)
+  },
+  image: {
+    remote: (url) => ipcRenderer.invoke('image:remote', url)
   },
   projects: {
     add: (path) => ipcRenderer.invoke('projects:add', path),

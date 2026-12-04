@@ -17,6 +17,7 @@ import { diffLines } from 'diff'
 import type { ToolState } from '../../lib/view-types'
 import { cn, diffStats, toolSummary } from '../../lib/utils'
 import { useApp } from '../../store/useApp'
+import { ImageGrid } from '../ImageGrid'
 
 function toolIcon(name: string): React.ReactNode {
   if (name === 'bash') return <Terminal size={13} />
@@ -127,6 +128,7 @@ export function ToolCard({ tool }: { tool: ToolState }): React.JSX.Element {
           {tool.status === 'running' ? '运行中' : tool.status === 'error' ? '失败' : duration || '完成'}
         </span>
       </div>
+      {tool.images?.length ? <ImageGrid images={tool.images} className="tool-images" /> : null}
       {open && body}
       <button className="tool-expand" onClick={() => setOpen((v) => !v)}>
         {open ? <ChevronUp size={11} /> : <ChevronDown size={11} />}

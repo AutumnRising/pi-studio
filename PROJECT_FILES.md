@@ -52,7 +52,7 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 
 | 文件 | 职责 | 关键导出 / IPC | 关联模块 |
 | --- | --- | --- | --- |
-| `index.ts` | 应用入口。创建无边框窗口（1440×900，`frame:false`）、注入 `before-input-event` 快捷键、注册全部 IPC handler、`bootstrap()` 聚合启动数据、清理失效项目、截图/演示钩子；`pi:start` 前按默认/指定 provider 调 `ensureProviderOnline` 拉起本地服务，退出时 `before-quit` 依次停止 pi、本地服务进程树与终端 | `app:bootstrap`、`app:reload-bootstrap`、`window:*`、`projects:*`（`add` / `touch` / `rename`（只改显示名并写回 `projects.json`）/ `archive` / `delete`）、`sessions:rename`（已打开的会话交给 pi 执行 `set_session_name`，否则追加 `session_info`）、`sessions:delete`、`sessions:delete-workspace`（按 cwd 定位会话文件夹，清空 `.jsonl` 后移除空目录）、`sessions:fork`（按消息时间戳分叉新会话）、`capabilities:list/set-enabled/set-tool/delete`、`context:list/save`、`session-tools:set`（保存单个会话的工具配置；删除会话 / 工作区 / 项目时同步清理对应记录）、`clipboard:write`（主进程写系统剪贴板）、`app:show-item`（在文件管理器中定位）、`app:open-path`（用系统默认程序打开文件/文件夹，返回错误串）、`pi:*`、`files:*`、`terminal:*`、`settings:*`、`models:*`（`set-default` / `create` / `update` / `remove` / `delete-model` / `probe` / `local-status` / `start-local` / `stop-local` / `pick-script`）、`prompt:enhance` | 下面所有 main 模块；`src/shared/types.ts` 的 IPC 契约 |
+| `index.ts` | 应用入口。创建无边框窗口（1440×900，`frame:false`）、注入 `before-input-event` 快捷键、注册全部 IPC handler、`bootstrap()` 聚合启动数据、清理失效项目、截图/演示钩子；`pi:start` 前按默认/指定 provider 调 `ensureProviderOnline` 拉起本地服务，退出时 `before-quit` 依次停止 pi、本地服务进程树与终端 | `app:bootstrap`、`app:reload-bootstrap`、`window:*`、`projects:*`（`add` / `touch` / `rename`（只改显示名并写回 `projects.json`）/ `archive` / `delete`）、`sessions:rename`（已打开的会话交给 pi 执行 `set_session_name`，否则追加 `session_info`）、`sessions:delete`、`sessions:delete-workspace`（按 cwd 定位会话文件夹，清空 `.jsonl` 后移除空目录）、`sessions:fork`（按消息时间戳分叉新会话）、`capabilities:list/set-enabled/set-tool/delete`、`context:list/save`、`session-tools:set`（保存单个会话的工具配置；删除会话 / 工作区 / 项目时同步清理对应记录）、`clipboard:write`（主进程写系统剪贴板）、`app:show-item`（在文件管理器中定位）、`app:open-path`（用系统默认程序打开文件/文件夹，返回错误串）、`pi:*`、`files:*`、`terminal:*`、`settings:*`、`models:*`（`create` / `update` / `remove` / `delete-model` / `probe` / `local-status` / `start-local` / `stop-local` / `pick-script`）、`prompt:enhance`、`edit:command`（`copy/paste/cut/selectAll` 走 Electron 原生编辑命令）、`image:remote`（主进程代取 http(s) 图片并转 data URI） | 下面所有 main 模块；`src/shared/types.ts` 的 IPC 契约 |
 | `tray.ts` | 系统托盘：`ensureTray` 复用已有实例（避免多个图标）、菜单只有「打开 Pi Studio / 退出 Pi Studio」、单击与双击都回到主界面；图标固定 `resources/tray.ico`（打包后在 `process.resourcesPath`）；`destroyTray` 在关掉设置开关时收回图标 | `ensureTray` / `destroyTray` / `hasTray` | `index.ts`（窗口 `close` 拦截、`settings:update` 同步、`before-quit` 放行） |
 | `piManager.ts` | pi RPC 客户端。`PiSession` 负责 spawn `pi --mode rpc`、JSONL 行缓冲、请求 id 关联与超时、扩展 UI 响应、优雅退出；按分类总开关追加 `--no-skills` / `--no-extensions` / `--no-mcp`，按逐项工具开关追加 `--tools +name,-name`；会话级工具为空集合时用 `--no-builtin-tools` 关闭全部内置工具（保留插件/自定义工具）；`PiManager` 按 paneId 管理多会话；`resolvePiExecutable` 解析 PATH（Windows 优先 `.cmd`/`.exe`）；`piExec` / `piVersion` 执行一次性命令 | `pi:start/command/stop/respond-ui` | `index.ts`（事件 sink）、`config.ts`（版本/模型列表）、`capabilities.ts`（开关状态来源） |
 | `sessions.ts` | 解析 `~/.pi/agent/sessions/**/*.jsonl`：会话摘要（标题、cwd、消息数、tokens、费用、preview、`parentSession`）、用量报表（按日聚合、峰值、近 7 天）、`discoverRecentProjects`（按归一化 cwd 去重并校验目录存在）、`nameForkBranches`（沿 `parentSession` 找同族分支，按创建时间给未命名的回溯分支补「原标题 · 回溯 N」，用户命名过的不覆盖）、`forkSession`（时间回溯：按消息 `role + message.timestamp` 定位条目，用户消息取父节点为叶子、助手消息连同后续 toolResult/context_edit 一起保留；沿 `parentId` 回溯路径写入同目录新 JSONL，header 记录 `parentSession`，标题交给 `nameForkBranches` 动态编号，源文件不改）、`appendSessionName`（未打开的会话直接追加 `session_info` 实现重命名）。带 mtime/size 缓存 | `sessions:list`、`sessions:usage`、`sessions:fork`、`sessions:rename`（直接写文件分支） | `store.ts`（项目种子）、`HomePage` / `HistoryPage` / `Sidebar`、`MessageList`（时间回溯） |
@@ -82,6 +82,8 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 > 会话与项目的归属按 `paths.pathKey()`（统一分隔符、去尾斜杠、Windows 忽略大小写）判定；`sessions:list` 默认返回全量会话，由侧栏在渲染层按 cwd 分组，避免“只有选中项目才有会话”。
 
 > 安全约定：所有 IPC handler 都先校验 `trusted(event)`（只接受本应用窗口）；文件读写可传 root 做越界保护。删除项目/会话统一走 `shell.trashItem` 移入系统回收站（不直接 unlink），删除项目前还会经过 `assertDeletableProjectPath`。界面上删除单个会话只需一次确认，删除项目或会话文件夹才要求两次确认。
+
+> 图片协议：主进程注册 `pi-image` 自定义协议（`registerSchemesAsPrivileged` + `protocol.handle`），只读磁盘图片；地址必须是 `pi-image://local/?p=<encodeURIComponent(绝对路径)>`——写成 `pi-image:///E:/...` 时 `E:` 会被当成 host。渲染进程 CSP 白名单为 `img-src 'self' data: blob: pi-image: http: https:`。
 
 > 能力开关：单个技能/插件写入 pi 的 `settings.json`（`skills` / `extensions` 数组的 `-绝对路径` 覆盖项，切换时只增删这一条，其余字段原样保留），MCP 写入 `mcp.json` 的 `enabled`。分类总开关只存 Pi Studio 自身的 `settings.json`，启动 pi 时转成 `--no-skills` / `--no-extensions` / `--no-mcp`，因此关掉总开关不会改写任何子开关状态。
 
@@ -122,9 +124,10 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 | `lib/commands.ts` | 输入框「/ 命令面板」的命令目录（`compact` / `reload` / `new` / `model` / `thinking` / `session` / `copy` / `clear` / `stop` / `history` / `capabilities` / `context` / `shortcuts`）与分段构建（常用 / 近期 / 全部，按字母与中文关键词打分匹配）；命令使用记录存 `localStorage` 的 `pi-studio:command-usage`，用于生成「常用」「近期」列表 |
 | `lib/confirmSpecs.tsx` | 删除 / 归档确认弹窗的共享文案与明细：`sessionConfirm`（单会话，一次确认、危险按钮）、`projectConfirm`（项目，两步确认）、`archiveConfirm`（归档，不删文件）、`capabilityConfirm`（技能/插件/MCP 单项删除，一次确认）；侧栏、会话历史页与能力中心共用，保证标题、说明、路径行与按钮文字一致 |
 | `lib/utils.ts` | `cn`、`formatTokens/formatCost`、`timeAgo/formatClock`、`shortPath/baseName`、`uid`、`PANE_COLORS/nextPaneColor`、`truncate`、`extractText/extractThinking/extractToolCalls`（兼容 pi 的 content block）、`toolSummary`、`diffStats` |
-| `lib/Markdown.tsx` | `react-markdown` + `remark-gfm`；自定义 `CodeBlock`（highlight.js 高亮 + 复制按钮）、外链走系统浏览器 |
-| `lib/systemPrompt.ts` | `buildSystemPromptSnapshot`：按 pi 的规则回放 system 消息（`sections` patch、`toolsAdded/toolsRemoved`），输出带中文标签的提示词分段与工具声明；`captureSystemPrompt` 通过 `pi.command(get_messages)` 读取当前 pane |
+| `lib/Markdown.tsx` | `react-markdown` + `remark-gfm`；自定义 `CodeBlock`（highlight.js 高亮 + 复制按钮）、外链走系统浏览器；自定义 `img`（`resolveImageSrc` 解析后交给 `SmartImage`，点击开灯箱）与 `urlTransform`（放行 `pi-image://`，否则 react-markdown v10 会把非标准协议清空）；渲染前用 `normalizeMarkdownImagePaths` 修掉 `![alt](C:\path)` 里反斜杠吞掉括号的写法 |
+| `lib/images.ts` | 图片地址解析：`resolveImageSrc`（http/https/data/`pi-image://`/绝对路径/相对路径 → 可直接渲染的 src）、`toLocalProtocolUrl`（`pi-image://local/?p=<encodeURIComponent>`，不能用 `pi-image:///E:/...`，`E:` 会被当成 host）、`normalizeMarkdownImagePaths`、`joinPath`（`..` 不越过盘符） |
 | `lib/useTextContextMenu.tsx` | 全局右键菜单（`App` 挂一次）：可编辑元素给「剪切 / 复制 / 粘贴 / 全选」，只读文本给「复制选中文字 / 复制这段文字」。Electron 默认不弹系统菜单，这里用 document 级 `contextmenu` 兜住所有没被组件自己接管的位置（对话正文、工具输出、上下文文档、文件预览…）；已调用 `openContextMenu` 的组件（消息气泡、侧栏、项目菜单）事件已 `preventDefault`，不会叠两层。编辑类动作走 `edit:command` 让 Electron 执行原生编辑命令，受控输入框的 React 状态与撤销栈都能同步 |
+| `lib/systemPrompt.ts` | `buildSystemPromptSnapshot`：按 pi 的规则回放 system 消息（`sections` patch、`toolsAdded/toolsRemoved`），输出带中文标签的提示词分段与工具声明；`captureSystemPrompt` 通过 `pi.command(get_messages)` 读取当前 pane |
 | `lib/endpoint.ts` | `isLocalEndpoint(baseUrl)`：判断地址是否指向本机 / 局域网（localhost、127.x、`::1`、`host.docker.internal`、`*.local`、192.168.x、10.x、172.16–31.x）。本地模型服务的连接状态芯片与「新会话沿用上次模型」的可达性检查共用同一套判断，避免两处规则漂移 |
 
 ### 5.3 壳层组件
@@ -159,7 +162,15 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 | --- | --- | --- |
 | `ConversationPane.tsx` | 单个会话面板：pane 头部（项目/标题/运行指示/会话号/布局切换/面板/最大化/关闭）、自动贴底滚动、空态建议、`MessageList` + `Composer` + `ExtensionDialog` | `ToolCard`、`MessageList`、`Composer` |
 | `MessageList.tsx` | 消息流：用户气泡（右对齐）、助手消息（π 头像、模型、Markdown、工具组折叠、usage 元信息）、`ThinkingBlock`、流式打字块、运行行（计时 + 停止）、队列框、错误面板。用量行：`↑` 未缓存输入、`↓` 总输出（思考 + 回答）、`思考 X · 回答 Y`（回答 = `usage.output - usage.reasoning`，来自 pi 消息的 `usage.reasoning`）、`缓存` 命中缓存的输入、费用。每条用户/助手消息底部有 `msg-footer`：**复制**（`clipboard:write` 走主进程）与**时间回溯**（`store.timeTravel`，按消息分叉新会话）；消息正文为空时只显示回溯。整条消息支持右键菜单（复制全文 / 复制选中文字 / 时间回溯），选中文字时菜单首项会变成「复制选中文字（N 字）」 | `ToolCard`、`Markdown`、`store.timeTravel` |
-| `ToolCard.tsx` | 工具调用卡片：按工具类型选图标、摘要行、状态（运行中/失败/耗时）、展开体（bash 命令与输出、edit 的真实 `diffLines` diff、write 全增 diff、通用 JSON）、`+/-` 统计 | `lib/utils.diffStats/toolSummary` |
+| `ToolCard.tsx` | 工具调用卡片：按工具类型选图标、摘要行、状态（运行中/失败/耗时）、展开体（bash 命令与输出、edit 的真实 `diffLines` diff、write 全增 diff、通用 JSON）、`+/-` 统计；工具结果里的图片（如 read 读图）在卡片内以 `ImageGrid` 缩略图展示 |
+
+### 5.5 图片渲染
+
+| 文件 | 职责 |
+| --- | --- |
+| `components/SmartImage.tsx` | 统一图片元素：先按 `resolveImageSrc` 的结果加载；`file://` 下 http(s) 被 Chromium 私网策略拦住时，改走 `window.piStudio.image.remote()` 由主进程 fetch 转 data URI；加载失败显示占位与原始地址（不静默消失）；不用 `loading="lazy"`（窗口未聚焦时可能永不触发） |
+| `components/ImageGrid.tsx` | 消息 / 工具结果里的缩略图网格，点击打开灯箱 |
+| `components/ImageLightbox.tsx` | 全屏预览（portal 到 body）：深色遮罩 + 居中大图，点任意处、右上角 X 或 Esc 关闭 | `lib/utils.diffStats/toolSummary` |
 | `Composer.tsx` | 输入区：自增高 textarea（Enter / Ctrl+Enter 按设置）、附件按钮插入文件路径、**`@` 技能面板**（只列已启用技能，选中插入 `/skill:名称`，支持字母筛选与 ↑↓/Enter）、**`/` 命令面板**（点击或输入 `/` 打开，常用 / 近期 / 全部三段，按输入字母实时筛选）、**重新加载对话按钮**、自动执行权限胶囊、上下文百分比、**增强提示词按钮**（星形，用当前模型改写草稿，改写中转圈并禁用，草稿被改动时不覆盖）、**模型连接状态控件 `ModelHealthChip`**、模型选择 popover（`set_model`）、思考等级 popover（`set_thinking_level`）、停止/发送、底部提示 | `lib/commands`、`CommandMenu`、`ModelHealthChip`、`prompt:enhance`、`store.sendPrompt/stopPane/setPaneModel/setPaneThinking/compactPane/reloadPane/newChat` |
 | `ModelHealthChip.tsx` | 输入框模型旁的本地服务连接状态：当前 provider 有 `localServices` 配置时渲染，绿色「已连接」/ 红色「未连接」/ 灰色「检测中 · 连接中」；每 6 秒调用 `models:local-status` 探测并订阅 `models:local-status` 事件。未连接时点击弹出 `ConfirmDialog`（模型、启动脚本、工作目录、健康检查地址），确认后直接 `models:start-local` 执行脚本，成功后变绿；已连接时点击只提示 PID | `store.providers`、`models:local-status/start-local`、`ConfirmDialog` |
 | `CommandMenu.tsx` | 命令面板浮层：搜索框（按钮打开时聚焦）、分组标题、`/命令 + 中文标题 + 分类` 行、选中高亮、底部当前命令说明与 ↑↓/Enter 提示；点击或键盘执行命令 | `lib/commands`、`Composer` |
@@ -197,6 +208,7 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 | 给某个区域加右键菜单 | 在目标元素上 `onContextMenu={(event) => openContextMenu(event, items, title)}`（`store/contextMenu.ts`）；菜单项支持图标、`hint`、`danger`、`disabled` 与 `separator`，样式在 `styles/contextmenu.css` |
 | 处理新的 pi 事件 | `store/useApp.ts` → `handlePiEvent` 的 switch |
 | 调整消息/工具卡渲染 | `components/workbench/MessageList.tsx`、`ToolCard.tsx` |
+| 改图片渲染 / 新增图片来源 | `lib/images.ts`（地址解析与 `pi-image://` 拼接）→ `components/SmartImage.tsx`（加载与远程回退）→ `Markdown.tsx` 的 `img` / `urlTransform` 或 `ImageGrid`；主进程侧改 `main/index.ts` 的 `pi-image` 协议与 `image:remote` |
 | 改主题色/尺寸 | `styles/tokens.css`（颜色与尺寸变量），必要时 `shell.css` |
 | 新增页面 | `lib/view-types.ts` 的 `AppRoute` → `App.tsx` 路由 → `components/PageHeader.tsx` 的 NAV/TITLES → `components/ActivityRail.tsx` → `pages/` |
 | 改侧栏项目/会话分组 | `components/Sidebar.tsx` + `store/sessions.ts`（数据） |
