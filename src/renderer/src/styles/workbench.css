@@ -961,6 +961,32 @@
   font-size: 10px;
   flex-wrap: wrap;
 }
+.composer-queue .text-btn {
+  margin-left: auto;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font-size: 10px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.tool-abort {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 15px;
+  cursor: pointer;
+}
+.tool-abort:hover {
+  color: var(--red);
+  border-color: var(--red);
+}
 .composer textarea {
   display: block;
   width: 100%;

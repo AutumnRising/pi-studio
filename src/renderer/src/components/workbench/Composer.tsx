@@ -42,6 +42,7 @@ const AT_TOKEN = /(^|\s)@([^\s@]*)$/u
 export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
   const setDraft = useApp((s) => s.setDraft)
   const sendPrompt = useApp((s) => s.sendPrompt)
+  const interruptAndSend = useApp((s) => s.interruptAndSend)
   const stopPane = useApp((s) => s.stopPane)
   const setModel = useApp((s) => s.setPaneModel)
   const setThinking = useApp((s) => s.setPaneThinking)
@@ -85,6 +86,11 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
   )
   const contextPercent = pane.stats?.contextUsage?.percent ?? 0
   const streaming = pane.streaming || pane.status === 'thinking'
+  // 有 bash 在跑时，steer 会一直等到这条命令结束才投递；此时发送要先打断它
+  const runningBash = useMemo(
+    () => Object.values(pane.tools).some((tool) => tool.status === 'running' && tool.name === 'bash'),
+    [pane.tools]
+  )
 
   const availableSkills = useMemo(() => skills.filter((skill) => skill.enabled), [skills])
   const disabledSkillCount = skills.length - availableSkills.length
@@ -314,7 +320,9 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
       return
     }
     if (!pane.draft.trim()) return
-    void sendPrompt(pane.id, pane.draft)
+    // 命令卡住时，普通 steer 要等它跑完才送到模型，这里用「打断 + 插话」保证立刻生效
+    if (streaming && runningBash) void interruptAndSend(pane.id, pane.draft)
+    else void sendPrompt(pane.id, pane.draft)
     closePickers()
   }
 
@@ -433,13 +441,37 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
           {pane.queue.steering.length + pane.queue.followUp.length > 0 && (
             <div className="composer-queue">
               <span className="chip accent">已排队 {pane.queue.steering.length + pane.queue.followUp.length} 条</span>
-              <span className="faint">当前轮次结束后自动发送</span>
+              <span className="faint">{runningBash ? '命令执行中，插话要等它结束；回车会先打断它' : '当前轮次结束后自动发送'}</span>
+            </div>
+          )}
+          {runningBash && (
+            <div className="composer-queue">
+              <span className="chip">命令执行中</span>
+              <span className="faint">Pi 要等这条命令跑完才会读新消息，回车会先停下这一轮</span>
+              <button
+                type="button"
+                className="text-btn"
+                title="不打断，等这条命令结束后再送达"
+                onClick={() => {
+                  if (!pane.draft.trim()) return
+                  void sendPrompt(pane.id, pane.draft)
+                  closePickers()
+                }}
+              >
+                只排队
+              </button>
             </div>
           )}
           <textarea
             ref={taRef}
             value={pane.draft}
-            placeholder={streaming ? '输入消息，作为插话发送给 Pi…' : '输入消息…  @ 调用技能，/ 调用指令'}
+            placeholder={
+              runningBash
+                ? '命令执行中 · 回车先停下这一轮，再把消息交给 Pi…'
+                : streaming
+                  ? '输入消息，作为插话发送给 Pi…'
+                  : '输入消息…  @ 调用技能，/ 调用指令'
+            }
             onChange={(event) => onChange(event.target.value)}
             onKeyDown={onKeyDown}
             spellCheck={false}
@@ -554,7 +586,12 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
                 <Square size={11} fill="currentColor" />
               </button>
             )}
-            <button className="send-btn" title={streaming ? '发送插话' : '发送'} onClick={submit} disabled={!pane.draft.trim()}>
+            <button
+              className="send-btn"
+              title={runningBash ? '停下当前这一轮并发送' : streaming ? '发送插话' : '发送'}
+              onClick={submit}
+              disabled={!pane.draft.trim()}
+            >
               <Send size={14} />
             </button>
           </div>

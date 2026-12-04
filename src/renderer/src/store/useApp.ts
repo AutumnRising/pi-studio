@@ -111,6 +111,8 @@ interface AppState {
   setLayout: (layout: PaneLayout) => void
   setDraft: (paneId: string, draft: string) => void
   sendPrompt: (paneId: string, text: string) => Promise<void>
+  /** 停掉当前这一轮（含正在跑的命令），再把这句作为新一轮发给模型 */
+  interruptAndSend: (paneId: string, text: string) => Promise<void>
   cancelQueueItem: (paneId: string, kind: 'steering' | 'followUp', index: number) => Promise<void>
   stopPane: (paneId: string) => Promise<void>
   setPaneModel: (paneId: string, modelKey: string, options?: { quiet?: boolean }) => Promise<void>
@@ -874,7 +876,10 @@ export const useApp = create<AppState>((set, get) => ({
     }))
     try {
       const command: Record<string, unknown> = { type: 'prompt', message: trimmed }
-      if (pane.streaming) command.streamingBehavior = 'steer'
+      // pi 只在「自己确实在跑」时才看 streamingBehavior：空闲时忽略，忙时按 steer 排队。
+      // 这里始终带上，避免渲染层 streaming 状态比 pi 慢半拍时被 "already processing" 拒掉，
+      // 也不至于被重试逻辑降级成 followUp（那要等整轮跑完才投递）。
+      command.streamingBehavior = 'steer'
       let response = await window.piStudio.pi.command(paneId, command, 30_000)
       // 渲染层的 streaming 可能和 pi 的真实状态错开（agent_end 与 agent_settled 之间、
       // 或者刚中止还在收尾），这时 pi 直接以 "Agent is already processing" 拒掉消息。
@@ -907,6 +912,23 @@ export const useApp = create<AppState>((set, get) => ({
         )
       }))
     }
+  },
+
+  // pi 的 steer 只保证「当前工具批次结束后、下一次 LLM 调用前」投递：
+  // 一条卡住的命令（sleep、长构建、等输入）会让插话一直排在队列里，等于没送出去。
+  // 想立刻交流只能停掉这一轮——abort 会中断工具与生成并等 pi 空闲，然后再把这句话
+  // 作为新一轮 prompt 发出去（不能先 steer 再 abort：那样消息会留在上下文里没人回答）。
+  interruptAndSend: async (paneId, text) => {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    try {
+      await window.piStudio.pi.command(paneId, { type: 'abort' }, 15_000)
+    } catch {
+      // pi 可能刚好自己结束了这一轮，继续发即可
+    }
+    set((state) => ({ panes: state.panes.map((p) => (p.id === paneId ? { ...p, streaming: false, live: null } : p)) }))
+    get().toast('info', '已停下当前这一轮，正在把你的消息发出去')
+    await get().sendPrompt(paneId, trimmed)
   },
 
   // 撤回排队中的消息：pi 只提供「清空整条队列」，所以先 clear_queue 拿回权威快照，
