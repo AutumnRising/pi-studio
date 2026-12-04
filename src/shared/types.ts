@@ -624,6 +624,12 @@ export interface AppSettings {
   /** 关闭窗口时收进系统托盘继续运行（默认关闭：关闭窗口即退出） */
   closeToTray: boolean
   /**
+   * 上次实际使用的模型（`provider/modelId`）与思考等级。
+   * 新建对话时优先沿用，而不是回到 pi 的默认模型；模型不可达时自动切换。
+   */
+  lastModel?: string
+  lastThinking?: string
+  /**
    * 内置工具的逐项开关（Pi Studio 自身保存，不修改 pi 的 defaultTools）。
    * 键为工具名，值是期望状态；启动 pi 时转成 `--tools +name,-name`。
    * 与 pi 当前解析结果一致的项会被移除，避免留下冗余参数。

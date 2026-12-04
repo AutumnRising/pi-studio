@@ -20,6 +20,7 @@ import type {
 } from '@shared/types'
 import type { AppRoute, ChatMessage, Pane, PaneLayout, PendingUi, SessionStats, ToolState } from '../lib/view-types'
 import { extractText, extractThinking, extractToolCalls, nextPaneColor, pathKey, truncate, uid } from '../lib/utils'
+import { isLocalEndpoint } from '../lib/endpoint'
 
 interface FileViewerState {
   path: string
@@ -110,7 +111,7 @@ interface AppState {
   setDraft: (paneId: string, draft: string) => void
   sendPrompt: (paneId: string, text: string) => Promise<void>
   stopPane: (paneId: string) => Promise<void>
-  setPaneModel: (paneId: string, modelKey: string) => Promise<void>
+  setPaneModel: (paneId: string, modelKey: string, options?: { quiet?: boolean }) => Promise<void>
   setPaneThinking: (paneId: string, level: string) => Promise<void>
   compactPane: (paneId: string) => Promise<void>
   reloadPane: (paneId: string) => Promise<void>
@@ -908,7 +909,7 @@ export const useApp = create<AppState>((set, get) => ({
     }))
   },
 
-  setPaneModel: async (paneId, modelKey) => {
+  setPaneModel: async (paneId, modelKey, options) => {
     const [provider, ...rest] = modelKey.split('/')
     const modelId = rest.join('/')
     try {
@@ -918,7 +919,9 @@ export const useApp = create<AppState>((set, get) => ({
       set((state) => ({
         panes: state.panes.map((p) => (p.id === paneId ? { ...p, model: { ...model, key: modelKey } } : p))
       }))
-      get().toast('success', `已切换到 ${model.name || modelId}`)
+      // 记住这次用的模型：下次新建对话直接沿用它（而不是回到 pi 的默认模型）
+      if (get().settings.lastModel !== modelKey) void get().updateSettings({ lastModel: modelKey })
+      if (!options?.quiet) get().toast('success', `已切换到 ${model.name || modelId}`)
     } catch (error) {
       get().toast('error', `切换模型失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -931,6 +934,7 @@ export const useApp = create<AppState>((set, get) => ({
       set((state) => ({
         panes: state.panes.map((p) => (p.id === paneId ? { ...p, thinkingLevel: level } : p))
       }))
+      if (get().settings.lastThinking !== level) void get().updateSettings({ lastThinking: level })
     } catch (error) {
       get().toast('error', `切换思考等级失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -1339,14 +1343,26 @@ export const useApp = create<AppState>((set, get) => ({
   }
 }))
 
+/** pi `--thinking` 接受的等级（见 pi --help），用来挡住设置里的旧值 */
+const THINKING_IDS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
 async function startPane(paneId: string, sessionFile?: string): Promise<void> {
   const state = useApp.getState()
   const pane = state.panes.find((p) => p.id === paneId)
   if (!pane) return
+  // 新建对话沿用「上次用的模型 / 思考等级」；从历史打开的会话由 pi 按会话文件恢复，不覆盖
+  const fresh = !sessionFile
+  const lastModel = state.settings.lastModel?.trim()
+  const lastThinking = state.settings.lastThinking?.trim()
+  const knownModel = fresh && lastModel && state.providers.some((p) => p.models.some((m) => m.key === lastModel))
+  // 只有 pi 认的等级才透传，避免旧值把启动搞崩
+  const thinking = fresh && lastThinking && THINKING_IDS.includes(lastThinking) ? lastThinking : undefined
   try {
     const started = await window.piStudio.pi.start(paneId, {
       cwd: pane.projectPath,
       sessionFile,
+      modelKey: knownModel ? lastModel : undefined,
+      thinkingLevel: thinking,
       // 始终把桌面标题带给手机端：新对话是「新对话」，从历史打开的是会话名，避免落回文件夹名
       title: pane.title
     })
@@ -1364,6 +1380,7 @@ async function startPane(paneId: string, sessionFile?: string): Promise<void> {
     }))
     await hydratePane(paneId)
     if (started.localWarning) useApp.getState().toast('warning', started.localWarning)
+    if (fresh) void ensureReachableModel(paneId)
     void useApp.getState().refreshSessions()
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -1408,9 +1425,55 @@ async function hydratePane(paneId: string): Promise<void> {
           : p
       )
     }))
+    // 第一次跑这个版本时还没有「上次使用」记录，用当前这个会话的实际选择补上
+    const s = useApp.getState()
+    const hydrated = s.panes.find((p) => p.id === paneId)
+    const patch: Partial<AppSettings> = {}
+    if (!s.settings.lastModel && hydrated?.model?.key) patch.lastModel = hydrated.model.key
+    if (!s.settings.lastThinking && hydrated?.thinkingLevel) patch.lastThinking = hydrated.thinkingLevel
+    if (Object.keys(patch).length > 0) void s.updateSettings(patch)
   } catch (error) {
     useApp.getState().toast('warning', `会话同步不完整：${error instanceof Error ? error.message : String(error)}`)
   }
+}
+
+/**
+ * 新建对话后确认当前模型可达：上次用的模型可能对应没启动的本地服务，
+ * 这时自动切到一个连得上的本地 / 局域网模型，免得第一条消息必然失败。
+ */
+async function ensureReachableModel(paneId: string): Promise<void> {
+  const state = useApp.getState()
+  const pane = state.panes.find((p) => p.id === paneId)
+  const current = pane?.model
+  if (!current) return
+  const provider = state.providers.find((p) => p.id === current.provider)
+  if (!provider) return
+  // 只探测本地 / 局域网端点；云端 API 不主动打请求，避免误判和多余调用
+  if (!provider.local && !isLocalEndpoint(provider.baseUrl)) return
+  const failed = await window.piStudio.models.probe(provider.id).catch(() => null)
+  if (!failed || failed.ok) return
+
+  const others = state.providers.filter(
+    (p) => p.id !== provider.id && p.models.length > 0 && (p.local || isLocalEndpoint(p.baseUrl))
+  )
+  const checked = await Promise.all(
+    others.map(async (p) => ({ provider: p, probe: await window.piStudio.models.probe(p.id).catch(() => null) }))
+  )
+  const hit = checked.find((item) => item.probe?.ok)
+  if (!hit) {
+    useApp.getState().toast(
+      'warning',
+      `上次使用的模型连不上（${provider.name || provider.id}：${failed.error ?? '无响应'}），也没有其他已连接的本地模型`
+    )
+    return
+  }
+  const listed = hit.probe?.models ?? []
+  const model = hit.provider.models.find((m) => listed.includes(m.id)) ?? hit.provider.models[0]
+  await useApp.getState().setPaneModel(paneId, model.key, { quiet: true })
+  useApp.getState().toast(
+    'warning',
+    `上次使用的模型连不上（${provider.name || provider.id}），本次已切到 ${hit.provider.name || hit.provider.id} · ${model.name || model.id}`
+  )
 }
 
 async function resyncPane(paneId: string): Promise<void> {

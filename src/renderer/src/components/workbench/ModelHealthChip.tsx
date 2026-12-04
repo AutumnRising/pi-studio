@@ -3,6 +3,7 @@ import { Play } from 'lucide-react'
 import type { LocalServiceStatus, ProviderConfig, ProviderProbe } from '@shared/types'
 import { useApp } from '../../store/useApp'
 import { cn } from '../../lib/utils'
+import { isLocalEndpoint } from '../../lib/endpoint'
 import { ConfirmDialog } from '../ConfirmDialog'
 
 interface Props {
@@ -10,23 +11,6 @@ interface Props {
   provider?: ProviderConfig
   /** 当前模型显示名，用于确认弹窗 */
   modelLabel: string
-}
-
-/** baseUrl 是否指向本机 / 局域网（这类地址探测成本低，可以常驻轮询） */
-function isLocalEndpoint(baseUrl?: string): boolean {
-  if (!baseUrl?.trim()) return false
-  try {
-    const host = new URL(baseUrl).hostname.replace(/^\[|\]$/gu, '').toLowerCase()
-    if (host === 'localhost' || host === '::1' || host === 'host.docker.internal') return true
-    if (host.startsWith('127.') || host === '0.0.0.0') return true
-    if (host.endsWith('.local')) return true
-    if (host.startsWith('192.168.') || host.startsWith('10.')) return true
-    const cgnat = host.match(/^172\.(\d+)\./u)
-    if (cgnat && Number(cgnat[1]) >= 16 && Number(cgnat[1]) <= 31) return true
-    return false
-  } catch {
-    return false
-  }
 }
 
 /**
