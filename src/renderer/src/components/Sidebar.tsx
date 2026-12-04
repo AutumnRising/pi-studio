@@ -112,6 +112,7 @@ function CapabilityGroup({
 }
 
 export function Sidebar(): React.JSX.Element {
+  const appVersion = useApp((s) => s.bootstrap?.appVersion ?? '')
   const projects = useApp((s) => s.projects)
   const sessions = useApp((s) => s.sessions)
   const activeProjectId = useApp((s) => s.activeProjectId)
@@ -243,7 +244,7 @@ export function Sidebar(): React.JSX.Element {
             <PiMark size={14} />
           </div>
           <span className="brand-name">Pi Studio</span>
-          <span className="brand-version">0.1.0</span>
+          <span className="brand-version">{appVersion}</span>
         </div>
         <div className="sidebar-head-actions">
           <button className="icon-button tiny" title="搜索对话与命令 (Ctrl+K)" onClick={() => setCommandOpen(true)}>

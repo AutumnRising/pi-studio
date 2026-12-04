@@ -19,6 +19,7 @@ export function ActivityRail(): React.JSX.Element {
   const navigate = useApp((s) => s.navigate)
   const newChat = useApp((s) => s.newChat)
   const toast = useApp((s) => s.toast)
+  const appVersion = useApp((s) => s.bootstrap?.appVersion ?? '')
   const setCommandOpen = useApp((s) => s.setCommandOpen)
 
   return (
@@ -53,7 +54,7 @@ export function ActivityRail(): React.JSX.Element {
       <button
         className="rail-btn"
         title="检查更新"
-        onClick={() => toast('info', 'Pi Studio 0.1.0 · 已是最新版本')}
+        onClick={() => toast('info', `Pi Studio ${appVersion || '—'} · 已是最新版本`)}
       >
         <Download size={17} />
       </button>

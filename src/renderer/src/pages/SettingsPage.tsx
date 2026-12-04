@@ -1582,7 +1582,7 @@ export function SettingsPage(): React.JSX.Element {
                     <div style={{ display: 'grid', gap: 7 }}>
                       <div className="kv">
                         <span className="k">Pi Studio</span>
-                        <span className="v mono">{bootstrap?.appVersion || '0.1.0'}</span>
+                        <span className="v mono">{bootstrap?.appVersion || '—'}</span>
                       </div>
                       <div className="kv">
                         <span className="k">Electron / Chromium</span>

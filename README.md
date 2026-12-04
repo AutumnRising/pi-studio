@@ -203,8 +203,8 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 
 | 产物 | 说明 |
 | --- | --- |
-| `dist/Pi-Studio-Setup-0.1.4.exe` | NSIS 安装器：可选安装目录、桌面与开始菜单快捷方式、自带卸载程序 |
-| `dist/Pi-Studio-Portable-0.1.4.exe` | 单文件免安装版，双击即用，不写注册表 |
+| `dist/Pi-Studio-Setup-0.1.5.exe` | NSIS 安装器：可选安装目录、桌面与开始菜单快捷方式、自带卸载程序 |
+| `dist/Pi-Studio-Portable-0.1.5.exe` | 单文件免安装版，双击即用，不写注册表 |
 
 几个必须知道的点：
 
