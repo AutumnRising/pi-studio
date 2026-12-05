@@ -30,6 +30,7 @@ import {
   deleteModel,
   deleteProvider,
   probeProvider,
+  probeThinkingLevels,
   saveModel,
   saveProvider
 } from './modelConfig'
@@ -838,6 +839,10 @@ function registerIpc(): void {
   ipcMain.handle('models:probe', async (event, providerId: string) => {
     if (!trusted(event)) throw new Error('untrusted sender')
     return probeProvider(providerId)
+  })
+  ipcMain.handle('models:probe-thinking-levels', async (event, providerId: string, modelId: string) => {
+    if (!trusted(event)) throw new Error('untrusted sender')
+    return probeThinkingLevels(providerId, modelId)
   })
   ipcMain.handle('models:local-status', async (event, providerId: string) => {
     if (!trusted(event)) throw new Error('untrusted sender')

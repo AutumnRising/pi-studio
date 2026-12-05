@@ -1405,12 +1405,91 @@
   margin-left: 2px;
   min-width: 0;
 }
+/* 区块标题右侧的「自动探测」按钮 */
+.mp-section-title .mp-probe-btn {
+  margin-left: auto;
+  flex: none;
+}
 /* 区块内的补充说明（例如思考等级映射的取值约定） */
 .mp-hint {
   margin-top: 8px;
   font-size: 10px;
   line-height: 1.55;
   color: var(--text-faint);
+}
+/* 思考等级档位：点亮 = 可用，划掉 = 明确不支持，灰 = 未启用（xhigh / max 默认不出现） */
+.tl-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.tl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 16px;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+.tl-chip.on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.tl-chip.off {
+  color: var(--text-faint);
+  border-style: dashed;
+  text-decoration: line-through;
+}
+.tl-chip:hover {
+  color: var(--text-2);
+  border-color: var(--text-faint);
+}
+.tl-chips-note {
+  margin-left: 2px;
+  color: var(--text-faint);
+  font-size: 9.5px;
+}
+.tl-clear {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.tl-clear:hover {
+  color: var(--text-2);
+}
+.tl-report {
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.6;
+}
+.tl-report.failed {
+  color: var(--red);
+}
+.tl-report-line {
+  color: var(--text-faint);
+  font-size: 9.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mp-hint code {
   font-family: var(--font-mono, monospace);

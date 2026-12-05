@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { THINKING_LABEL } from '../../lib/thinking'
 import {
   AtSign,
   Brain,
@@ -24,15 +25,6 @@ import { cn, formatTokens } from '../../lib/utils'
 import { CommandMenu } from './CommandMenu'
 import { ModelHealthChip } from './ModelHealthChip'
 
-const THINKING_LABEL: Record<string, string> = {
-  off: '关闭思考',
-  minimal: '极简',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '很高',
-  max: '最大'
-}
 
 /** 输入框尾部的 `/命令` 片段（含前导空白） */
 const SLASH_TOKEN = /(^|\s)\/([^\s/]*)$/u
@@ -81,10 +73,15 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
   const currentModel = pane.model
   /**
    * pi 对 reasoning 模型默认只给 off…high；xhigh / max 必须模型自己配了
-   * thinkingLevelMap 才进入列表——缺哪个就在菜单里提示怎么补。
+   * thinkingLevelMap 才进入列表。已经显式标过（哪怕是 null = 探测出不支持）就不再提示，
+   * 只有「压根没配」才提示去补。
    */
   const hiddenLevels = currentModel?.reasoning
-    ? (['xhigh', 'max'] as const).filter((level) => !pane.thinkingLevels.includes(level))
+    ? (['xhigh', 'max'] as const).filter((level) => {
+        const map = currentModel.thinkingLevelMap
+        if (map && Object.prototype.hasOwnProperty.call(map, level)) return false
+        return !pane.thinkingLevels.includes(level)
+      })
     : []
   /** 当前模型所属 provider（含本地服务配置时才显示连接状态） */
   const modelProvider = useMemo(
@@ -664,7 +661,8 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
             ))}
             {hiddenLevels.length > 0 && (
               <div className="popover-note">
-                该模型未配置 {hiddenLevels.join(' / ')} 等级。到「模型配置」编辑这个模型，在「思考等级映射」里填上值，这两档才会出现。
+                该模型没有配置 {hiddenLevels.join(' / ')} 档。到「模型配置」编辑这个模型，点「自动探测」让它逐档试一次，
+                端点接受的档位会自动出现——不用自己猜服务端认什么。
               </div>
             )}
           </div>

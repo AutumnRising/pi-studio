@@ -90,6 +90,8 @@ const api: WindowApi = {
     saveModel: (providerId, draft) => ipcRenderer.invoke('models:save-model', providerId, draft),
     deleteModel: (providerId, modelId) => ipcRenderer.invoke('models:delete-model', providerId, modelId),
     probe: (providerId) => ipcRenderer.invoke('models:probe', providerId),
+    probeThinkingLevels: (providerId, modelId) =>
+      ipcRenderer.invoke('models:probe-thinking-levels', providerId, modelId),
     localStatus: (providerId) => ipcRenderer.invoke('models:local-status', providerId),
     startLocal: (providerId) => ipcRenderer.invoke('models:start-local', providerId),
     stopLocal: (providerId) => ipcRenderer.invoke('models:stop-local', providerId),

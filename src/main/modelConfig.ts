@@ -7,7 +7,9 @@ import type {
   ModelImageLimits,
   ModelSampling,
   ProviderDraft,
-  ProviderProbe
+  ProviderProbe,
+  ThinkingLevelProbe,
+  ThinkingProbeReport
 } from '@shared/types'
 import { piModelsFile } from './paths'
 import { removeCompactionOverride, removeCompactionOverrides, saveCompactionOverride } from './piCompaction'
@@ -205,10 +207,14 @@ function applyImageLimits(entry: RawModel, current: RawModel, limits?: ModelImag
 
 /**
  * thinkingLevelMap：等级 → 原样发给模型服务的值（OpenAI 兼容 API 即 reasoning_effort）。
- * 界面只编辑 xhigh / max，其余等级保持原样；显式写成 null 的等级（表示不支持）也保留，
- * 避免读给界面时被剔除后再写回就丢了。
+ * 界面只编辑 xhigh / max 与探测结果，其余等级保持原样；
+ * 显式传 null 表示「该等级不支持」，会和其它 null 一起写回，pi 会据此从列表里去掉。
  */
-function applyThinkingLevelMap(entry: RawModel, current: RawModel, map?: Record<string, string>): void {
+function applyThinkingLevelMap(
+  entry: RawModel,
+  current: RawModel,
+  map?: Record<string, string | null>
+): void {
   const levels: Record<string, unknown> = {}
   const existing = current.thinkingLevelMap
   if (existing && typeof existing === 'object') {
@@ -217,6 +223,10 @@ function applyThinkingLevelMap(entry: RawModel, current: RawModel, map?: Record<
     }
   }
   for (const [level, value] of Object.entries(map ?? {})) {
+    if (value === null) {
+      levels[level] = null
+      continue
+    }
     const trimmed = typeof value === 'string' ? value.trim() : ''
     if (trimmed) levels[level] = trimmed
   }
@@ -379,4 +389,170 @@ export async function probeProvider(providerId: string, timeoutMs = 8_000): Prom
 export async function isProviderOnline(providerId: string): Promise<boolean> {
   const result = await probeProvider(providerId)
   return result.ok
+}
+
+/** 要探测的等级：off 不需要（= 关闭思考，不发该参数），其余逐档试 */
+const PROBE_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+function chatCompletionsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.replace(/\/+$/u, '')
+  if (/\/chat\/completions$/iu.test(trimmed)) return trimmed
+  return `${trimmed}/chat/completions`
+}
+
+/** 从端点错误响应里挑出人能看懂的那句，截断到 200 字 */
+function readErrorMessage(text: string, status: number): string {
+  const raw = text.trim()
+  if (!raw) return `HTTP ${status}`
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: { message?: string; type?: string; param?: string } | string
+      message?: string
+      detail?: string
+    }
+    const fromObject = typeof parsed.error === 'object' ? parsed.error?.message : parsed.error
+    const message = fromObject || parsed.message || parsed.detail || ''
+    if (message) return message.length > 200 ? `${message.slice(0, 200)}…` : message
+  } catch {
+    // 不是 JSON，直接用原文
+  }
+  return raw.length > 200 ? `${raw.slice(0, 200)}…` : raw
+}
+
+function networkReason(error: unknown, timeoutMs: number): string {
+  const err = error as { message?: string; cause?: { code?: string; message?: string } }
+  const code = err.cause?.code ?? ''
+  if (code === 'ECONNREFUSED') return '连接被拒绝，服务未启动'
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return '域名解析失败'
+  if (code === 'ECONNRESET') return '连接被重置'
+  if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') return '网络不可达'
+  const message = err.message ?? String(error)
+  if (/abort/iu.test(message)) return `请求超时（${Math.round(timeoutMs / 1000)} 秒）`
+  return err.cause?.message || message
+}
+
+interface ChatProbeOptions {
+  url: string
+  headers: Record<string, string>
+  modelId: string
+  /** 不传则不写 reasoning_effort（基线请求） */
+  effort?: string
+  timeoutMs: number
+}
+
+async function probeChat(options: ChatProbeOptions): Promise<{
+  ok: boolean
+  status?: number
+  latencyMs?: number
+  error?: string
+}> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs)
+  const started = Date.now()
+  const body: Record<string, unknown> = {
+    model: options.modelId,
+    messages: [{ role: 'user', content: 'ping' }],
+    // 只回几个 token：够判定「接受/拒绝」，又不至于真的跑一轮完整推理
+    max_tokens: 16,
+    stream: false
+  }
+  if (options.effort !== undefined) body.reasoning_effort = options.effort
+  try {
+    const response = await fetch(options.url, {
+      method: 'POST',
+      headers: { ...options.headers, 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify(body)
+    })
+    const latencyMs = Date.now() - started
+    const text = await response.text().catch(() => '')
+    if (response.ok) return { ok: true, status: response.status, latencyMs }
+    return { ok: false, status: response.status, latencyMs, error: readErrorMessage(text, response.status) }
+  } catch (error) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: networkReason(error, options.timeoutMs)
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * 探测模型实际接受哪些思考等级。
+ *
+ * 为什么不能「让模型自己报」：模型不知道自己这个部署上配了什么 reasoning_effort 取值，
+ * 自我描述只会瞎猜。真正说了算的是服务端，所以只能拿一次极小请求去试——
+ * 端点接受（2xx）就算可用，明确拒绝（4xx）就算不支持。
+ */
+export async function probeThinkingLevels(
+  providerId: string,
+  modelId: string,
+  timeoutMs = 20_000
+): Promise<ThinkingProbeReport> {
+  const entry = await readProviderEntry(providerId)
+  if (!entry) {
+    return { ok: false, levels: [], error: 'models.json 中没有这个 provider' }
+  }
+  const model = (entry.models ?? []).find((item) => item.id === modelId)
+  const baseUrl = String(model?.baseUrl ?? entry.baseUrl ?? '').trim()
+  const api = String(model?.api ?? entry.api ?? '')
+  if (!baseUrl) return { ok: false, levels: [], error: '未配置 Base URL' }
+  if (api && api !== 'openai-completions' && api !== 'openai-responses') {
+    return {
+      ok: false,
+      levels: [],
+      error: `暂不支持探测 ${api} 类型的思考等级（只有 OpenAI 兼容接口有 reasoning_effort）`
+    }
+  }
+  // 走 chat template 预算的模型，pi 发的是 chat_template_kwargs 而不是 reasoning_effort，
+  // 拿 reasoning_effort 去试只会得出无关结论
+  const compat = model?.compat as { thinkingFormat?: string } | undefined
+  if (compat?.thinkingFormat === 'chat-template' || compat?.thinkingFormat === 'qwen-chat-template') {
+    return {
+      ok: false,
+      levels: [],
+      error: `该模型按 chat template 传思考预算（thinkingFormat: ${compat.thinkingFormat}），reasoning_effort 不生效，探测没有意义`
+    }
+  }
+
+  const key = resolveSecret(String(model?.apiKey ?? entry.apiKey ?? ''))
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (key) headers.Authorization = `Bearer ${key}`
+  const url = chatCompletionsUrl(baseUrl)
+
+  // 先来一发不带的：连不上、模型不存在、鉴权失败都该在这里暴露，而不是被算成「不支持某档」
+  const baseline = await probeChat({ url, headers, modelId, timeoutMs })
+  if (!baseline.ok) {
+    return {
+      ok: false,
+      baseline,
+      levels: [],
+      error: baseline.error ? `基线请求就失败了：${baseline.error}` : '基线请求失败'
+    }
+  }
+
+  const levels: ThinkingLevelProbe[] = []
+  for (const level of PROBE_LEVELS) {
+    const result = await probeChat({ url, headers, modelId, effort: level, timeoutMs })
+    const status = result.status
+    const verdict: ThinkingLevelProbe['verdict'] = result.ok
+      ? 'accepted'
+      : status !== undefined && status >= 400 && status < 500
+        ? 'rejected'
+        : 'unknown'
+    levels.push({
+      level,
+      value: level,
+      verdict,
+      status,
+      latencyMs: result.latencyMs,
+      error: result.error
+    })
+    // 端点整片不可用了（5xx / 超时），后面的档位只会一个个超时，没必要继续耗
+    if (verdict === 'unknown' && result.error && /超时|被拒绝|不可达|解析失败/iu.test(result.error)) break
+  }
+
+  return { ok: true, baseline, levels }
 }

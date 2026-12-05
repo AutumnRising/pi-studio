@@ -141,8 +141,8 @@ export interface ModelInfo {
   imageLimits?: ModelImageLimits
   /** pi settings.json 中的 compaction.modelOverrides */
   compaction?: ModelCompactionOverride
-  /** models.json 中的 thinkingLevelMap，只保留有值的等级（null 表示显式不支持，已剔除） */
-  thinkingLevelMap?: Record<string, string>
+  /** models.json 中的 thinkingLevelMap；null 表示显式标记为不支持（pi 会从等级列表里去掉） */
+  thinkingLevelMap?: Record<string, string | null>
   /** 是否来自 models.json（否则是 pi 内置目录里的模型） */
   fromFile?: boolean
 }
@@ -195,6 +195,28 @@ export interface ProviderProbe {
   error?: string
 }
 
+/** 单个思考等级的探测结果：真的发一次极小请求，看端点接不接受这个 reasoning_effort */
+export interface ThinkingLevelProbe {
+  level: string
+  /** 实际发出去的值（OpenAI 兼容 API 的 reasoning_effort） */
+  value: string
+  /** accepted = 端点接受；rejected = 明确拒绝（4xx）；unknown = 超时/网络等问题，判不了 */
+  verdict: 'accepted' | 'rejected' | 'unknown'
+  status?: number
+  latencyMs?: number
+  /** 拒绝时端点返回的原因原文（截断） */
+  error?: string
+}
+
+export interface ThinkingProbeReport {
+  ok: boolean
+  /** 基线请求（不带 reasoning_effort）能否跑通；跑不通就不必逐档试 */
+  baseline?: { ok: boolean; status?: number; latencyMs?: number; error?: string }
+  levels: ThinkingLevelProbe[]
+  /** 整体失败原因（如没有该 provider、缺 key、基线就被拒） */
+  error?: string
+}
+
 export interface ProviderDraft {
   id: string
   name?: string
@@ -225,10 +247,11 @@ export interface ModelDraft {
   compaction?: ModelCompactionOverride
   /**
    * 思考等级映射：等级 → 原样发给模型服务的值（OpenAI 兼容 API 即 `reasoning_effort`）。
-   * 只有 xhigh / max 需要显式配置才会出现在 pi 的等级列表里；
+   * 值为 null 表示「这个等级明确不支持」，pi 会把它从可选列表里去掉；
+   * 只有 xhigh / max 需要显式配置才会出现在 pi 的等级列表里。
    * 全部为空则删除 models.json 中的该字段。
    */
-  thinkingLevelMap?: Record<string, string>
+  thinkingLevelMap?: Record<string, string | null>
 }
 
 export interface ProviderConfig {
@@ -852,6 +875,11 @@ export interface WindowApi {
     deleteModel: (providerId: string, modelId: string) => Promise<ProviderConfig[]>
     /** 测试 endpoint 连通性，并读取可用模型 ID */
     probe: (providerId: string) => Promise<ProviderProbe>
+    /**
+     * 逐个思考等级向该模型发一次极小请求，看端点接不接受。
+     * 结果可直接写进模型的 thinkingLevelMap，让等级菜单只列出真正可用的档位。
+     */
+    probeThinkingLevels: (providerId: string, modelId: string) => Promise<ThinkingProbeReport>
     /** 查询本地服务运行与健康状态 */
     localStatus: (providerId: string) => Promise<LocalServiceStatus>
     /** 执行本地服务的启动脚本并等待就绪 */

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Download, Gauge, Image as ImageIcon, Loader2, Brain, Scissors, SlidersHorizontal, Sparkles, X } from 'lucide-react'
-import type { ModelDraft, ModelInfo, ProviderConfig } from '@shared/types'
+import { Ban, Check, Download, Gauge, Image as ImageIcon, Loader2, Brain, Radar, Scissors, SlidersHorizontal, Sparkles, X } from 'lucide-react'
+import type { ModelDraft, ModelInfo, ProviderConfig, ThinkingProbeReport } from '@shared/types'
 import { cn } from '../../lib/utils'
+import { MAPPED_LEVELS, PROBE_LEVELS, THINKING_LABEL } from '../../lib/thinking'
 import { Switch } from '../Switch'
 import { useApp } from '../../store/useApp'
 
@@ -28,9 +29,13 @@ export function ModelDialog({ open, provider, model, onClose, onSaved }: Props):
   const [contextWindow, setContextWindow] = useState(String(DEFAULT_CONTEXT))
   const [maxTokens, setMaxTokens] = useState(String(DEFAULT_MAX_TOKENS))
   const [reasoning, setReasoning] = useState(false)
-  // 思考等级映射：留空 = 该等级不受支持；只有 xhigh / max 需要填了才会出现在等级菜单里
-  const [xhighValue, setXhighValue] = useState('')
-  const [maxValue, setMaxValue] = useState('')
+  /**
+   * 思考等级映射：字符串 = 该等级映射到的取值；null = 明确不支持（pi 会从菜单里去掉）。
+   * xhigh / max 必须在这里有值才会出现在 pi 的等级列表里。
+   */
+  const [levelMap, setLevelMap] = useState<Record<string, string | null>>({})
+  const [probing, setProbing] = useState(false)
+  const [probe, setProbe] = useState<ThinkingProbeReport | null>(null)
   const [vision, setVision] = useState(false)
   const [costInput, setCostInput] = useState('0')
   const [costOutput, setCostOutput] = useState('0')
@@ -65,8 +70,8 @@ export function ModelDialog({ open, provider, model, onClose, onSaved }: Props):
     setContextWindow(String(model?.contextWindow || DEFAULT_CONTEXT))
     setMaxTokens(String(model?.maxTokens || DEFAULT_MAX_TOKENS))
     setReasoning(Boolean(model?.reasoning))
-    setXhighValue(model?.thinkingLevelMap?.xhigh ?? '')
-    setMaxValue(model?.thinkingLevelMap?.max ?? '')
+    setLevelMap(model?.thinkingLevelMap ? { ...model.thinkingLevelMap } : {})
+    setProbe(null)
     setVision(model?.input?.includes('image') ?? false)
     setCostInput(String(model?.cost?.input ?? 0))
     setCostOutput(String(model?.cost?.output ?? 0))
@@ -114,6 +119,65 @@ export function ModelDialog({ open, provider, model, onClose, onSaved }: Props):
     if (options?.min !== undefined && next < options.min) throw new Error(`${label} 不能小于 ${options.min}`)
     if (options?.max !== undefined && next > options.max) throw new Error(`${label} 不能大于 ${options.max}`)
     return next
+  }
+
+  /** 提交用的映射：null 原样保留（= 明确不支持），空串视为未设置 */
+  const editedLevelMap = (): Record<string, string | null> => {
+    const next: Record<string, string | null> = {}
+    for (const [level, value] of Object.entries(levelMap)) {
+      if (value === null) next[level] = null
+      else if (value.trim()) next[level] = value.trim()
+    }
+    return next
+  }
+
+  /** 探测端点实际接受哪些等级：接受就填同名值，拒绝就标 null，判不了的保持原样 */
+  const runProbe = async (): Promise<void> => {
+    const modelId = id.trim()
+    if (!modelId) {
+      setError('先填好模型 ID 再探测（探测要拿它发请求）')
+      return
+    }
+    setError(null)
+    setProbe(null)
+    setProbing(true)
+    try {
+      const report = await window.piStudio.models.probeThinkingLevels(provider.id, modelId)
+      setProbe(report)
+      if (report.ok && report.levels.length > 0) {
+        const next: Record<string, string | null> = { ...levelMap }
+        for (const item of report.levels) {
+          if (item.verdict === 'accepted') next[item.level] = item.value
+          else if (item.verdict === 'rejected') next[item.level] = null
+        }
+        setLevelMap(next)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setProbing(false)
+    }
+  }
+
+  /** 点档位代表：可用 ↔ 不支持。误判时手动改回来 */
+  const toggleLevel = (level: string): void => {
+    setLevelMap((current) => {
+      const next = { ...current }
+      if (next[level] === null) next[level] = level
+      else delete next[level]
+      return next
+    })
+  }
+
+  /** 把探测得出的「不支持」标记全部撤掉，回到 pi 的默认档位列表 */
+  const clearMarks = (): void => {
+    setLevelMap((current) => {
+      const next: Record<string, string | null> = {}
+      for (const [level, value] of Object.entries(current)) {
+        if (value !== null) next[level] = value
+      }
+      return next
+    })
   }
 
   const contextNumber = Number(contextWindow) || 0
@@ -170,12 +234,7 @@ export function ModelDialog({ open, provider, model, onClose, onSaved }: Props):
         imageLimits,
         compaction,
         // 关掉 reasoning 时不提交映射，避免把已有配置清空
-        thinkingLevelMap: reasoning
-          ? {
-              xhigh: xhighValue.trim(),
-              max: maxValue.trim()
-            }
-          : undefined
+        thinkingLevelMap: reasoning ? editedLevelMap() : undefined
       }
       const next = await window.piStudio.models.saveModel(provider.id, draft)
       onSaved(next)
@@ -263,33 +322,103 @@ export function ModelDialog({ open, provider, model, onClose, onSaved }: Props):
             <div className="mp-section">
               <div className="mp-section-title">
                 <Brain size={12} /> 思考等级映射
-                <span className="mp-section-hint">
-                  留空 = 不支持该等级；填的值会原样作为 reasoning_effort 发给模型服务
-                </span>
+                <span className="mp-section-hint">探一次就知道这个端点认哪些档，之后不用猜</span>
+                <button
+                  type="button"
+                  className="btn outline sm mp-probe-btn"
+                  disabled={probing || !openAiCompatible}
+                  title={
+                    openAiCompatible
+                      ? '按模型 ID 逐档发一次极小请求，看服务端接受哪些 reasoning_effort'
+                      : `${provider.api} 没有 reasoning_effort，无法自动探测`
+                  }
+                  onClick={() => void runProbe()}
+                >
+                  {probing ? <Loader2 size={11} className="spin" /> : <Radar size={11} />}
+                  {probing ? '探测中…' : '自动探测'}
+                </button>
               </div>
+
+              <div className="tl-chips">
+                {PROBE_LEVELS.map((level) => {
+                  const value = levelMap[level]
+                  const state = value === null ? 'off' : value ? 'on' : 'unset'
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      className={cn('tl-chip', state)}
+                      title={
+                        state === 'off'
+                          ? `${THINKING_LABEL[level] ?? level}：标记为不支持（点击恢复）`
+                          : state === 'on'
+                            ? `${THINKING_LABEL[level] ?? level}：发送 reasoning_effort=${value}（点击标记为不支持）`
+                            : `${THINKING_LABEL[level] ?? level}：未启用（点击启用，默认值 ${level}）`
+                      }
+                      onClick={() => toggleLevel(level)}
+                    >
+                      {state === 'on' ? <Check size={10} /> : state === 'off' ? <Ban size={10} /> : null}
+                      {THINKING_LABEL[level] ?? level}
+                    </button>
+                  )
+                })}
+                <span className="tl-chips-note">点档位可改</span>
+                {Object.values(levelMap).some((value) => value === null) && (
+                  <button type="button" className="tl-clear" onClick={clearMarks}>
+                    全部撤销
+                  </button>
+                )}
+              </div>
+
+              {probe && (
+                <div className={cn('tl-report', !probe.ok && 'failed')}>
+                  {probe.ok ? (
+                    <>
+                      已探测 {probe.levels.length} 档 ·{' '}
+                      {probe.levels.filter((item) => item.verdict === 'accepted').length} 档可用 ·{' '}
+                      {probe.levels.filter((item) => item.verdict === 'rejected').length} 档被拒
+                      {probe.levels.some((item) => item.verdict === 'unknown') && ' · 其余无法判定'}
+                    </>
+                  ) : (
+                    <>{probe.error ?? '探测失败'}</>
+                  )}
+                  {probe.ok &&
+                    probe.levels
+                      .filter((item) => item.error)
+                      .slice(0, 2)
+                      .map((item) => (
+                        <div key={item.level} className="tl-report-line mono">
+                          {item.level} · {item.error}
+                        </div>
+                      ))}
+                </div>
+              )}
+
               <div className="mp-grid">
-                <label className="mp-field">
-                  <span>xhigh（很高）</span>
-                  <input
-                    className="mp-input mono"
-                    value={xhighValue}
-                    placeholder="留空则不出现该档位"
-                    onChange={(event) => setXhighValue(event.target.value)}
-                  />
-                </label>
-                <label className="mp-field">
-                  <span>max（最大）</span>
-                  <input
-                    className="mp-input mono"
-                    value={maxValue}
-                    placeholder="留空则不出现该档位"
-                    onChange={(event) => setMaxValue(event.target.value)}
-                  />
-                </label>
+                {MAPPED_LEVELS.map((level) => (
+                  <label key={level} className="mp-field">
+                    <span>{THINKING_LABEL[level] ?? level}（{level}）</span>
+                    <input
+                      className="mp-input mono"
+                      value={levelMap[level] ?? ''}
+                      placeholder="留空则不出现该档位"
+                      onChange={(event) =>
+                        setLevelMap((current) => {
+                          const next = { ...current }
+                          const text = event.target.value
+                          if (text.trim()) next[level] = text
+                          else delete next[level]
+                          return next
+                        })
+                      }
+                    />
+                  </label>
+                ))}
               </div>
               <div className="mp-hint">
-                服务端只认识 high 时，可填 <code>high</code>；填了它不认识的取值，请求会被拒绝。off /
-                minimal / low / medium / high 默认可用，无需填写。
+                「很高 / 最大」这两档必须填值才会出现在 pi 的等级菜单里（填的值原样作为{' '}
+                <code>reasoning_effort</code> 发出）。端点只认 high 时填 <code>high</code> 即可；点「自动探测」会逐档试一次并
+                把结果直接固定下来——被拒的档位写成 null，pi 会把它从菜单里去掉。
               </div>
             </div>
           )}
