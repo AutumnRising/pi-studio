@@ -1076,8 +1076,8 @@ export class RemoteManager {
     paneId: string,
     text: string,
     images: RemoteImageInput[] = [],
-    options: { interrupt?: boolean } = {}
-  ): Promise<void> {
+    options: { interrupt?: boolean; queue?: boolean } = {}
+  ): Promise<'direct' | 'steer' | 'followUp'> {
     if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
     if (options.interrupt) {
       // 手机端「打断这一轮、马上说下一句」：先 abort 再发。
@@ -1092,16 +1092,22 @@ export class RemoteManager {
     }
     const command: PiRecord = { type: 'prompt', message: text }
     if (images.length) command.images = images
+    // queue（默认行为）：不打断，让 pi 把这条作为 steer 插话排在当前工具批次之后。
+    // pi 只在真在跑时看这个字段，空闲时忽略，所以单纯「排队」不需要先 abort。
+    if (options.queue) command.streamingBehavior = 'steer'
     // 带图时 pi 要先按模型限制缩放，给足时间
     let response = await this.deps.pi.command(paneId, command, images.length ? 90_000 : 30_000)
+    let mode: 'direct' | 'steer' | 'followUp' = options.queue ? 'steer' : 'direct'
     // 电脑上可能正跑着上一轮（手机看到的 streaming 与 pi 真实状态未必同步），
     // pi 会以 "Agent is already processing" 直接拒掉。补上 streamingBehavior 排队重发。
     if (response && response.success === false && /already processing/iu.test(String(response.error ?? ''))) {
       response = await this.deps.pi.command(paneId, { ...command, streamingBehavior: 'followUp' }, 30_000)
+      mode = 'followUp'
     }
     if (response && response.success === false) throw new Error(String(response.error ?? 'pi 拒绝了该消息'))
     this.registry.patch(paneId, { streaming: true, status: 'thinking' })
     void this.pushPane(paneId)
+    return mode
   }
 
   private async abort(paneId: string): Promise<void> {

@@ -44,7 +44,18 @@ export interface RemoteBackend {
   newSession(projectId: string): Promise<string>
   messages(paneId: string): Promise<RemoteMessage[]>
   live(paneId: string): { text: string; thinking: string; tools: { id: string; name: string }[]; streaming: boolean }
-  prompt(paneId: string, text: string, images: RemoteImageInput[], options?: { interrupt?: boolean }): Promise<void>
+  /**
+   * 投递一条消息。返回值说明它实际怎么进去的：
+   * - `direct`：pi 当时空闲，直接开新一轮
+   * - `steer`：在生成中、按插话排在当前工具批次之后
+   * - `followUp`：排不进插话，退化为等这一轮跑完再发
+   */
+  prompt(
+    paneId: string,
+    text: string,
+    images: RemoteImageInput[],
+    options?: { interrupt?: boolean; queue?: boolean }
+  ): Promise<'direct' | 'steer' | 'followUp'>
   abort(paneId: string): Promise<void>
   respondUi(paneId: string, payload: PiRecord): void
   /** 按文件名取回手机端图片（内容寻址，只在本机磁盘内） */
@@ -581,8 +592,12 @@ export class RemoteServer {
       }
       try {
         // interrupt：手机上「打断这一轮、马上说下一句」，主进程先 abort 再发
-        await this.backend.prompt(paneId, text, parsed.images, { interrupt: body.interrupt === true })
-        sendJson(res, 200, { ok: true })
+        // queue：不打断，只把这条排在当前这一步之后（pi 的 steer 语义）
+        const mode = await this.backend.prompt(paneId, text, parsed.images, {
+          interrupt: body.interrupt === true,
+          queue: body.queue === true
+        })
+        sendJson(res, 200, { ok: true, mode })
       } catch (error) {
         sendJson(res, 400, { error: error instanceof Error ? error.message : '发送失败' })
       }

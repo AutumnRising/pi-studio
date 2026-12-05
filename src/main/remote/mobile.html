@@ -239,12 +239,20 @@
   }
   .send.stop { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); }
   .send:disabled { opacity: 0.4; }
-  /* 生成中又有内容时才出现：打断这一轮、马上把这句话发出去 */
-  .send.interrupt {
-    width: 40px; height: 40px; background: var(--surface); color: var(--text-2);
-    border: 1px solid var(--line);
+  /* 生成中又有内容时出现：这句话是「排队等 Pi 做完手上这一步」还是「打断这一轮」 */
+  .queue-tip {
+    display: flex; align-items: center; gap: 8px; padding: 0 2px 8px;
+    font-size: 12px; color: var(--text-3);
   }
-  .send.interrupt:active { background: var(--surface-2); }
+  .queue-tip-label { flex: 1; min-width: 0; }
+  .queue-tip .mini {
+    height: 28px; padding: 0 11px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--surface); color: var(--text-2); font-size: 12px; flex: 0 0 auto;
+  }
+  .queue-tip .mini:active { background: var(--surface-2); }
+  .queue-tip .mini:disabled { opacity: 0.5; }
+  .queue-tip .mini.accent { background: var(--accent); border-color: transparent; color: #fff; }
+  .queue-tip .mini.danger { color: var(--red); }
 
   /* 抽屉 */
   .scrim { position: fixed; inset: 0; background: rgba(0,0,0,0.32); z-index: 20; }
@@ -361,14 +369,16 @@
     <main class="log" id="log"></main>
     <footer class="composer">
       <div class="attach-strip hidden" id="attachStrip"></div>
+      <div class="queue-tip hidden" id="queueTip">
+        <span class="queue-tip-label">当前生成中</span>
+        <button type="button" class="mini accent" id="queueBtn">排队发送</button>
+        <button type="button" class="mini danger" id="interruptBtn">打断再发</button>
+      </div>
       <div class="composer-row">
         <button class="attach" id="attachBtn" aria-label="添加图片">
           <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="8.8" cy="8.8" r="1.8"/><path d="m21 15.5-4.2-4.2a2 2 0 0 0-2.8 0L5 20"/></svg>
         </button>
         <textarea id="input" rows="1" placeholder="发消息…" enterkeyhint="enter"></textarea>
-        <button class="send interrupt hidden" id="interruptBtn" aria-label="打断当前这一轮并发送">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18V7M7 12l5-5 5 5"/><path d="M5 21h14"/></svg>
-        </button>
         <button class="send" id="sendBtn" aria-label="发送">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
         </button>
@@ -433,6 +443,8 @@
   var logEl = $('log');
   var inputEl = $('input');
   var sendBtn = $('sendBtn');
+  var queueTip = $('queueTip');
+  var queueBtn = $('queueBtn');
   var interruptBtn = $('interruptBtn');
   var attachBtn = $('attachBtn');
   var MAX_SHOTS = 4;
@@ -1311,16 +1323,24 @@
     sendBtn.innerHTML = busy
       ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>'
       : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+    sendBtn.setAttribute('aria-label', busy ? '停止生成' : '发送');
     sendBtn.disabled = !state.current || state.sending;
     attachBtn.disabled = !state.current || state.sending;
-    // 只有「正在生成 + 手上有内容」时才给插话入口，空输入时它没有意义
-    var queued = busy && !!(inputEl.value.trim() || state.attachments.length);
-    interruptBtn.classList.toggle('hidden', !queued);
+    // 生成中 + 手上有内容时才问「这句话怎么送进去」：排队 or 打断。
+    // 空输入就只剩停止一个意思，不弹这条提示。
+    var hasContent = !!(inputEl.value.trim() || state.attachments.length);
+    queueTip.classList.toggle('hidden', !(busy && hasContent));
+    queueBtn.disabled = !state.current || state.sending;
     interruptBtn.disabled = !state.current || state.sending;
   }
 
-  /** 把输入区的内容真的发出去；interrupt=true 时让主进程先中止当前这一轮 */
-  function dispatchSend(interrupt) {
+  /**
+   * 把输入区的内容真的发出去。mode：
+   * - direct：空闲时直接发
+   * - queue：不打断，让 pi 把这条排在当前工具批次之后（默认，安全）
+   * - interrupt：先中止当前这一轮，再作为新一轮发出去
+   */
+  function dispatchSend(mode) {
     var text = inputEl.value.trim();
     var picked = state.attachments.slice();
     if (!state.current || state.sending) return;
@@ -1330,7 +1350,7 @@
     inputEl.style.height = 'auto';
     state.sending = true;
     renderSend();
-    if (interrupt) toast('已打断当前这一轮');
+    if (mode === 'interrupt') toast('已打断当前这一轮');
     Promise.all(picked.map(function (item) { return readImageFile(item.file); }))
       .then(function (images) {
         state.messages[pane] = (state.messages[pane] || []).concat([{
@@ -1342,8 +1362,17 @@
         if (state.current === pane) renderLog();
         var body = { paneId: pane, text: text };
         if (images.length) body.images = images;
-        if (interrupt) body.interrupt = true;
+        if (mode === 'queue') body.queue = true;
+        if (mode === 'interrupt') body.interrupt = true;
         return api('/api/prompt', { method: 'POST', body: body });
+      })
+      .then(function (result) {
+        // 主进程会回执这条到底怎么进去的：插话（steer）还是等整轮结束（followUp）。
+        // 回执 direct 说明发的时候 pi 其实已经空闲，消息就是新一轮，不需要再提示排队。
+        if (mode !== 'queue') return;
+        var how = (result && result.mode) || 'direct';
+        if (how === 'followUp') toast('已排队，这一轮结束后自动发送');
+        else if (how === 'steer') toast('已排队，Pi 做完手上这一步就会看到');
       })
       .catch(function (error) {
         // 发送失败：撤掉乐观消息，文字与图片放回输入区，方便直接重试
@@ -1370,11 +1399,12 @@
 
   function send() {
     if (!state.current || state.sending) return;
+    // 生成中主按钮始终是「停止」：想把这句话送进去，用输入框上方的排队/打断
     if (state.streaming) {
       api('/api/abort', { method: 'POST', body: { paneId: state.current } }).catch(function (error) { toast(error.message); });
       return;
     }
-    dispatchSend(false);
+    dispatchSend('direct');
   }
 
   // ---- 审批 ----
@@ -1472,10 +1502,8 @@
   $('loginServerBtn').addEventListener('click', openServerSettings);
 
   sendBtn.addEventListener('click', send);
-  interruptBtn.addEventListener('click', function () {
-    // 没在生成时这个按钮本来就是隐藏的，兜底按普通发送处理
-    dispatchSend(!!state.streaming);
-  });
+  queueBtn.addEventListener('click', function () { dispatchSend('queue'); });
+  interruptBtn.addEventListener('click', function () { dispatchSend('interrupt'); });
   attachBtn.addEventListener('click', function () {
     if (!state.current || state.sending) return;
     $('fileInput').click();
@@ -1505,14 +1533,15 @@
   inputEl.addEventListener('input', function () {
     inputEl.style.height = 'auto';
     inputEl.style.height = Math.min(inputEl.scrollHeight, 132) + 'px';
-    // 生成中输入内容时露出「打断并发送」
+    // 生成中输入内容时露出「排队发送 / 打断再发」
     renderSend();
   });
   inputEl.addEventListener('keydown', function (event) {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && window.matchMedia('(pointer: fine)').matches) {
       event.preventDefault();
-      // 外接键盘上回车就是「把这句发出去」，生成中则按插话处理
-      if (state.streaming && inputEl.value.trim()) { dispatchSend(true); return; }
+      // 外接键盘上回车就是「把这句发出去」；生成中按排队处理（不打断正在跑的活），
+      // 想立刻打断就点提示条上的「打断再发」
+      if (state.streaming && inputEl.value.trim()) { dispatchSend('queue'); return; }
       send();
     }
   });
