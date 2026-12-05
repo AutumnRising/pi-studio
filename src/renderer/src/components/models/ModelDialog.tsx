@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Download, Gauge, Image as ImageIcon, Loader2, Scissors, SlidersHorizontal, Sparkles, X } from 'lucide-react'
+import { Download, Gauge, Image as ImageIcon, Loader2, Brain, Scissors, SlidersHorizontal, Sparkles, X } from 'lucide-react'
 import type { ModelDraft, ModelInfo, ProviderConfig } from '@shared/types'
 import { cn } from '../../lib/utils'
 import { Switch } from '../Switch'
@@ -28,6 +28,9 @@ export function ModelDialog({ open, provider, model, onClose, onSaved }: Props):
   const [contextWindow, setContextWindow] = useState(String(DEFAULT_CONTEXT))
   const [maxTokens, setMaxTokens] = useState(String(DEFAULT_MAX_TOKENS))
   const [reasoning, setReasoning] = useState(false)
+  // 思考等级映射：留空 = 该等级不受支持；只有 xhigh / max 需要填了才会出现在等级菜单里
+  const [xhighValue, setXhighValue] = useState('')
+  const [maxValue, setMaxValue] = useState('')
   const [vision, setVision] = useState(false)
   const [costInput, setCostInput] = useState('0')
   const [costOutput, setCostOutput] = useState('0')
@@ -62,6 +65,8 @@ export function ModelDialog({ open, provider, model, onClose, onSaved }: Props):
     setContextWindow(String(model?.contextWindow || DEFAULT_CONTEXT))
     setMaxTokens(String(model?.maxTokens || DEFAULT_MAX_TOKENS))
     setReasoning(Boolean(model?.reasoning))
+    setXhighValue(model?.thinkingLevelMap?.xhigh ?? '')
+    setMaxValue(model?.thinkingLevelMap?.max ?? '')
     setVision(model?.input?.includes('image') ?? false)
     setCostInput(String(model?.cost?.input ?? 0))
     setCostOutput(String(model?.cost?.output ?? 0))
@@ -163,7 +168,14 @@ export function ModelDialog({ open, provider, model, onClose, onSaved }: Props):
         },
         sampling,
         imageLimits,
-        compaction
+        compaction,
+        // 关掉 reasoning 时不提交映射，避免把已有配置清空
+        thinkingLevelMap: reasoning
+          ? {
+              xhigh: xhighValue.trim(),
+              max: maxValue.trim()
+            }
+          : undefined
       }
       const next = await window.piStudio.models.saveModel(provider.id, draft)
       onSaved(next)
@@ -246,6 +258,41 @@ export function ModelDialog({ open, provider, model, onClose, onSaved }: Props):
               </span>
             </label>
           </div>
+
+          {reasoning && (
+            <div className="mp-section">
+              <div className="mp-section-title">
+                <Brain size={12} /> 思考等级映射
+                <span className="mp-section-hint">
+                  留空 = 不支持该等级；填的值会原样作为 reasoning_effort 发给模型服务
+                </span>
+              </div>
+              <div className="mp-grid">
+                <label className="mp-field">
+                  <span>xhigh（很高）</span>
+                  <input
+                    className="mp-input mono"
+                    value={xhighValue}
+                    placeholder="留空则不出现该档位"
+                    onChange={(event) => setXhighValue(event.target.value)}
+                  />
+                </label>
+                <label className="mp-field">
+                  <span>max（最大）</span>
+                  <input
+                    className="mp-input mono"
+                    value={maxValue}
+                    placeholder="留空则不出现该档位"
+                    onChange={(event) => setMaxValue(event.target.value)}
+                  />
+                </label>
+              </div>
+              <div className="mp-hint">
+                服务端只认识 high 时，可填 <code>high</code>；填了它不认识的取值，请求会被拒绝。off /
+                minimal / low / medium / high 默认可用，无需填写。
+              </div>
+            </div>
+          )}
 
           <div className="mp-section">
             <div className="mp-section-title">

@@ -141,6 +141,8 @@ export interface ModelInfo {
   imageLimits?: ModelImageLimits
   /** pi settings.json 中的 compaction.modelOverrides */
   compaction?: ModelCompactionOverride
+  /** models.json 中的 thinkingLevelMap，只保留有值的等级（null 表示显式不支持，已剔除） */
+  thinkingLevelMap?: Record<string, string>
   /** 是否来自 models.json（否则是 pi 内置目录里的模型） */
   fromFile?: boolean
 }
@@ -221,6 +223,12 @@ export interface ModelDraft {
   imageLimits?: ModelImageLimits
   /** 自动压缩阈值；空对象表示删除该模型的覆盖项 */
   compaction?: ModelCompactionOverride
+  /**
+   * 思考等级映射：等级 → 原样发给模型服务的值（OpenAI 兼容 API 即 `reasoning_effort`）。
+   * 只有 xhigh / max 需要显式配置才会出现在 pi 的等级列表里；
+   * 全部为空则删除 models.json 中的该字段。
+   */
+  thinkingLevelMap?: Record<string, string>
 }
 
 export interface ProviderConfig {

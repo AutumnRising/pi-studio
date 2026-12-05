@@ -203,6 +203,27 @@ function applyImageLimits(entry: RawModel, current: RawModel, limits?: ModelImag
   else delete entry.inputLimits
 }
 
+/**
+ * thinkingLevelMap：等级 → 原样发给模型服务的值（OpenAI 兼容 API 即 reasoning_effort）。
+ * 界面只编辑 xhigh / max，其余等级保持原样；显式写成 null 的等级（表示不支持）也保留，
+ * 避免读给界面时被剔除后再写回就丢了。
+ */
+function applyThinkingLevelMap(entry: RawModel, current: RawModel, map?: Record<string, string>): void {
+  const levels: Record<string, unknown> = {}
+  const existing = current.thinkingLevelMap
+  if (existing && typeof existing === 'object') {
+    for (const [level, value] of Object.entries(existing)) {
+      if (value === null) levels[level] = null
+    }
+  }
+  for (const [level, value] of Object.entries(map ?? {})) {
+    const trimmed = typeof value === 'string' ? value.trim() : ''
+    if (trimmed) levels[level] = trimmed
+  }
+  if (Object.keys(levels).length > 0) entry.thinkingLevelMap = levels
+  else delete entry.thinkingLevelMap
+}
+
 export async function saveModel(providerId: string, draft: ModelDraft): Promise<void> {
   const modelId = draft.id.trim()
   if (!modelId) throw new Error('请填写模型 ID')
@@ -229,6 +250,7 @@ export async function saveModel(providerId: string, draft: ModelDraft): Promise<
 
   applySampling(entry, current, draft.sampling)
   applyImageLimits(entry, current, draft.imageLimits)
+  if (draft.thinkingLevelMap !== undefined) applyThinkingLevelMap(entry, current, draft.thinkingLevelMap)
 
   if (index >= 0) models[index] = entry
   else models.push(entry)

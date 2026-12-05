@@ -79,6 +79,13 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
   }, [pane.models, providers])
 
   const currentModel = pane.model
+  /**
+   * pi 对 reasoning 模型默认只给 off…high；xhigh / max 必须模型自己配了
+   * thinkingLevelMap 才进入列表——缺哪个就在菜单里提示怎么补。
+   */
+  const hiddenLevels = currentModel?.reasoning
+    ? (['xhigh', 'max'] as const).filter((level) => !pane.thinkingLevels.includes(level))
+    : []
   /** 当前模型所属 provider（含本地服务配置时才显示连接状态） */
   const modelProvider = useMemo(
     () => providers.find((provider) => provider.id === currentModel?.provider),
@@ -655,6 +662,11 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
                 <span className="pi-meta">{level}</span>
               </button>
             ))}
+            {hiddenLevels.length > 0 && (
+              <div className="popover-note">
+                该模型未配置 {hiddenLevels.join(' / ')} 等级。到「模型配置」编辑这个模型，在「思考等级映射」里填上值，这两档才会出现。
+              </div>
+            )}
           </div>
         )}
 

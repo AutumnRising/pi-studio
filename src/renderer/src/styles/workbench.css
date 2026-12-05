@@ -1145,6 +1145,15 @@
   text-transform: uppercase;
   color: var(--text-faint);
 }
+.popover-note {
+  margin: 4px 2px 2px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1.5;
+}
 .popover-item {
   width: 100%;
   min-height: 30px;

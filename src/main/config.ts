@@ -29,6 +29,7 @@ interface ModelsFile {
       cost?: Partial<ModelCost>
       samplingParams?: Record<string, unknown>
       inputLimits?: { images?: { resize?: Record<string, unknown> } }
+      thinkingLevelMap?: Record<string, unknown>
     }>
   }>
 }
@@ -121,6 +122,16 @@ function readImageLimits(resize?: Record<string, unknown>): ModelImageLimits | u
   return Object.keys(limits).length > 0 ? limits : undefined
 }
 
+/** thinkingLevelMap 里只有字符串值有实际含义，null 表示该等级不受支持，读给界面时剔除 */
+export function readThinkingLevelMap(map?: Record<string, unknown>): Record<string, string> | undefined {
+  if (!map || typeof map !== 'object') return undefined
+  const levels: Record<string, string> = {}
+  for (const [level, value] of Object.entries(map)) {
+    if (typeof value === 'string' && value.trim()) levels[level] = value.trim()
+  }
+  return Object.keys(levels).length > 0 ? levels : undefined
+}
+
 export async function getProviders(command: string): Promise<ProviderConfig[]> {
   let file: ModelsFile = {}
   try {
@@ -157,6 +168,7 @@ export async function getProviders(command: string): Promise<ProviderConfig[]> {
         fromFile: true,
         sampling: readSampling(model.samplingParams),
         imageLimits: readImageLimits(model.inputLimits?.images?.resize),
+        thinkingLevelMap: readThinkingLevelMap(model.thinkingLevelMap),
         compaction: compactionOverrides[`${id}/${model.id ?? ''}`],
         cost: {
           input: model.cost?.input ?? 0,
