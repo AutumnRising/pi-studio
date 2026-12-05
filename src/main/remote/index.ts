@@ -1,10 +1,10 @@
 import { timingSafeEqual } from 'node:crypto'
 import { randomInt } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { networkInterfaces } from 'node:os'
+import { homedir, networkInterfaces } from 'node:os'
 import { request as httpsRequest } from 'node:https'
-import { join } from 'node:path'
+import { extname, isAbsolute, join, normalize } from 'node:path'
 import QRCode from 'qrcode'
 import type {
   AppSettings,
@@ -49,6 +49,18 @@ import {
 } from './tunnel'
 
 const CODE_TTL = 10 * 60_000
+
+/**
+ * 模型正文里 `![](path)` 引用的本机图片：只放行这几种扩展名。
+ * SVG 带脚本，直出会给手机端带来 XSS 风险，故意不在白名单里。
+ */
+const LOCAL_IMAGE_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
+}
 
 /** 本机局域网 IPv4：手机与电脑同一 WiFi 时可以直接用这个地址，不依赖任何隧道 */
 function lanAddresses(): string[] {
@@ -156,6 +168,7 @@ export class RemoteManager {
       abort: (paneId) => this.abort(paneId),
       respondUi: (paneId, payload) => this.respondUi(paneId, payload),
       image: (name) => this.images.resolve(name),
+      localImage: (path) => this.localImage(path),
       touch: (deviceId) => this.devices.touch(deviceId)
     })
     this.tunnel = new CloudflaredTunnel({
@@ -1038,8 +1051,28 @@ export class RemoteManager {
     return messages
   }
 
-  private async prompt(paneId: string, text: string, images: RemoteImageInput[] = []): Promise<void> {
-    if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
+  /**
+   * 消息正文里的本地图片：只认位图扩展名 + 绝对路径，档位与 `pi-image://` 一致。
+   * 手机端把 Windows 路径的反斜杠换成 `/` 再传，这里 normalize 一下即可。
+   */
+  private localImage(raw: string): { file: string; mime: string; size: number } | undefined {
+    let input = String(raw ?? '').trim()
+    if (!input || input.length > 1024 || input.includes('\0')) return undefined
+    if (input.startsWith('~/') || input.startsWith('~\\')) input = join(homedir(), input.slice(2))
+    const file = normalize(input)
+    if (!isAbsolute(file)) return undefined
+    const mime = LOCAL_IMAGE_MIME[extname(file).toLowerCase()]
+    if (!mime) return undefined
+    try {
+      const info = statSync(file)
+      if (!info.isFile() || info.size <= 0) return undefined
+      return { file, mime, size: info.size }
+    } catch {
+      return undefined
+    }
+  }
+
+  private async prompt(paneId: string, text: string, images: RemoteImageInput[] = []): Promise<void> {    if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
     const command: PiRecord = { type: 'prompt', message: text }
     if (images.length) command.images = images
     // 带图时 pi 要先按模型限制缩放，给足时间

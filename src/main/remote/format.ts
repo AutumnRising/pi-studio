@@ -72,7 +72,9 @@ export async function normalizeRemoteMessages(raw: unknown[], sink?: ImageSink):
       const text = textOf(msg.content)
       const thinking = thinkingOf(msg.content)
       const calls = toolCallsOf(msg.content)
-      if (!text.trim() && !thinking.trim() && calls.length === 0) continue
+      // 少数 provider 会把模型生成的图直接塞回 assistant 内容块
+      const images = await imagesOf(msg.content, sink)
+      if (!text.trim() && !thinking.trim() && calls.length === 0 && images.length === 0) continue
       for (const call of calls) if (call.id && !status.has(call.id)) status.set(call.id, 'done')
       const usage = msg.usage
       messages.push({
@@ -80,6 +82,7 @@ export async function normalizeRemoteMessages(raw: unknown[], sink?: ImageSink):
         role: 'assistant',
         text,
         thinking: thinking || undefined,
+        images: images.length ? images : undefined,
         tools: calls.length
           ? calls.map((call) => ({ id: call.id, name: call.name, status: status.get(call.id) ?? 'done' }))
           : undefined,

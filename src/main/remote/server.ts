@@ -19,6 +19,8 @@ const MAX_IMAGES = 4
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const MAX_IMAGES_TOTAL = 16 * 1024 * 1024
 const MAX_PROMPT_BODY = 24 * 1024 * 1024
+/** 模型正文里引用的本地图片，单张上限（模型常贴截图，给宽一点） */
+const MAX_LOCAL_IMAGE_BYTES = 16 * 1024 * 1024
 
 /** pi RPC 的图片块：{ type:'image', data: base64, mimeType } */
 export interface RemoteImageInput {
@@ -47,6 +49,11 @@ export interface RemoteBackend {
   respondUi(paneId: string, payload: PiRecord): void
   /** 按文件名取回手机端图片（内容寻址，只在本机磁盘内） */
   image(name: string): { file: string; mime: string } | undefined
+  /**
+   * 消息正文里 `![](E:\shots\a.png)` 这类本地图片：只放行位图扩展名，
+   * 其它一律拒绝。手机拿到的是 `/api/local-image?p=<绝对路径>`。
+   */
+  localImage(path: string): { file: string; mime: string; size: number } | undefined
   touch(deviceId: string): Promise<void>
 }
 
@@ -74,6 +81,22 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
     'x-content-type-options': 'nosniff'
   })
   res.end(body)
+}
+
+/** 图片二进制直出：只给位图、禁止嗅探、不允许被当成 HTML 执行 */
+function sendImage(res: ServerResponse, file: string, mime: string, cache: string): void {
+  res.writeHead(200, {
+    'content-type': mime,
+    'cache-control': cache,
+    'content-security-policy': "default-src 'none'",
+    'content-disposition': 'inline',
+    'x-content-type-options': 'nosniff'
+  })
+  createReadStream(file)
+    .on('error', () => {
+      if (!res.writableEnded) res.end()
+    })
+    .pipe(res)
 }
 
 /** 校验手机端传来的图片：只认位图，单张与总量都有上限，避免一条请求把内存打满 */
@@ -170,6 +193,8 @@ export class RemoteServer {
   private promptHits = new Map<string, { count: number; resetAt: number }>()
   /** 打开会话/新建对话会拉起 pi 进程，限制频率避免误触 */
   private openHits = new Map<string, { count: number; resetAt: number }>()
+  /** 本地图片直出会读磁盘，一屏消息里的图不能无上限刷 */
+  private imageHits = new Map<string, { count: number; resetAt: number }>()
 
   constructor(private backend: RemoteBackend) {}
 
@@ -410,17 +435,24 @@ export class RemoteServer {
         sendJson(res, 404, { error: '图片不存在' })
         return
       }
-      res.writeHead(200, {
-        'content-type': hit.mime,
-        'cache-control': 'private, max-age=31536000, immutable',
-        'content-security-policy': "default-src 'none'",
-        'content-disposition': 'inline'
-      })
-      createReadStream(hit.file)
-        .on('error', () => {
-          if (!res.writableEnded) res.end()
-        })
-        .pipe(res)
+      sendImage(res, hit.file, hit.mime, 'private, max-age=31536000, immutable')
+      return
+    }
+
+    // 模型正文里引用的本机图片：手机端把绝对路径编码进 p，由主进程读盘直出
+    if (path === '/api/local-image' && req.method === 'GET') {
+      // 滚动浏览一屏消息会连续触发多张图，给 300 张/分钟的上限
+      if (this.limited(this.imageHits, device.id, 300, 60_000)) {
+        sendJson(res, 429, { error: '图片请求过于频繁' })
+        return
+      }
+      const hit = this.backend.localImage(url.searchParams.get('p') ?? '')
+      if (!hit || hit.size > MAX_LOCAL_IMAGE_BYTES) {
+        sendJson(res, 404, { error: '图片不存在' })
+        return
+      }
+      // 本地文件可能被同名覆盖，不做长缓存
+      sendImage(res, hit.file, hit.mime, 'private, max-age=60')
       return
     }
 

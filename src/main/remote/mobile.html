@@ -118,12 +118,64 @@
   .msg { display: flex; flex-direction: column; max-width: 100%; }
   .msg.user { align-items: flex-end; }
   .bubble {
-    max-width: 86%; padding: 10px 13px; border-radius: 16px; white-space: pre-wrap;
+    max-width: 86%; padding: 10px 13px; border-radius: 16px;
     word-break: break-word; overflow-wrap: anywhere;
   }
   .msg.user .bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 6px; }
   .msg.assistant .bubble { background: var(--surface); border: 1px solid var(--line); border-bottom-left-radius: 6px; }
-  .msg.note .bubble { background: var(--surface-2); color: var(--text-2); font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 100%; }
+  .msg.note .bubble {
+    background: var(--surface-2); color: var(--text-2); white-space: pre-wrap;
+    font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 100%;
+  }
+  /* 带表格的消息给足宽度，否则横向滚动条太窄没法滑 */
+  .msg.assistant:has(.md-table) { width: 100%; }
+  .msg.assistant:has(.md-table) .bubble { max-width: 100%; width: 100%; }
+  .bubble p { margin: 0 0 8px; white-space: normal; }
+  .bubble p:last-child, .bubble > :last-child { margin-bottom: 0; }
+  .bubble h1, .bubble h2, .bubble h3, .bubble h4, .bubble h5, .bubble h6 {
+    margin: 12px 0 6px; line-height: 1.35; font-weight: 600; white-space: normal;
+  }
+  .bubble h1 { font-size: 17px; }
+  .bubble h2 { font-size: 16px; }
+  .bubble h3 { font-size: 15px; }
+  .bubble h4, .bubble h5, .bubble h6 { font-size: 14px; color: var(--text-2); }
+  .bubble > :first-child { margin-top: 0; }
+  .bubble ul, .bubble ol { margin: 6px 0; padding-left: 20px; }
+  .bubble li { margin: 3px 0; white-space: normal; }
+  .bubble hr { border: none; border-top: 1px solid var(--line); margin: 10px 0; }
+  .bubble blockquote {
+    margin: 8px 0; padding: 1px 0 1px 10px; border-left: 3px solid var(--line);
+    color: var(--text-2); white-space: normal;
+  }
+  .bubble a { color: var(--accent); text-decoration: underline; }
+  .msg.user .bubble a { color: #fff; }
+  .bubble .md-img {
+    display: block; max-width: 100%; max-height: 320px; object-fit: contain;
+    border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2);
+    margin: 6px 0; white-space: normal;
+  }
+  /* 表格：横向滚动，列宽按内容展开（否则列多时第一列会被挤成竖排单字） */
+  .md-table {
+    margin: 8px 0; width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain; border-radius: 8px;
+  }
+  .md-table table {
+    border-collapse: collapse; font-size: 12.5px; line-height: 1.5;
+    width: max-content; min-width: 100%;
+  }
+  .md-table table.narrow { width: 100%; }
+  .md-table th, .md-table td {
+    border: 1px solid var(--line); padding: 6px 9px; text-align: left;
+    vertical-align: top; white-space: normal; word-break: break-word;
+  }
+  .md-table th { background: var(--surface-2); font-weight: 600; white-space: nowrap; }
+  .md-table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--surface-2) 45%, transparent); }
+  /* 用户气泡是紫色底，浅色边框会看不见 */
+  .msg.user .bubble .md-table th, .msg.user .bubble .md-table td {
+    border-color: rgba(255, 255, 255, 0.34);
+  }
+  .msg.user .bubble .md-table th { background: rgba(255, 255, 255, 0.18); }
+  .msg.user .bubble .md-table tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.08); }
   .bubble :is(pre) {
     margin: 8px 0 2px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2);
     overflow-x: auto; font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre;
@@ -382,23 +434,233 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  function inline(text) {
-    return esc(text)
-      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  // ---- 轻量 markdown ----
+  // 只覆盖对话里真正会出现的东西：标题、列表、表格、引用、代码、图片、链接。
+  // 不做完整 CommonMark —— 手机每次刷新要重排整屏消息，解析器越轻越好。
+
+  /** 相对路径按会话工作目录拼成绝对路径（渲染层拿不到 node 的 path） */
+  function joinPath(base, relative) {
+    var parts = String(base || '').replace(/\\/g, '/').split('/');
+    var segs = String(relative || '').replace(/\\/g, '/').split('/');
+    for (var i = 0; i < segs.length; i += 1) {
+      var seg = segs[i];
+      if (!seg || seg === '.') continue;
+      if (seg === '..') { if (parts.length > 1) parts.pop(); continue; }
+      parts.push(seg);
+    }
+    return parts.join('/');
   }
 
-  function renderText(text) {
-    var out = '';
-    var parts = String(text || '').split(/```/);
-    for (var i = 0; i < parts.length; i += 1) {
-      if (i % 2 === 1) {
-        var body = parts[i].replace(/^[a-zA-Z0-9_+-]*\n/, '');
-        out += '<pre><code>' + esc(body.replace(/\n$/, '')) + '</code></pre>';
-      } else if (parts[i]) {
-        out += inline(parts[i]);
+  /**
+   * 图片地址解析：远程图直连，本机路径交给主进程的 /api/local-image 读盘直出。
+   * 电脑上的 `E:\shots\a.png` 手机是访问不到的，只能由服务端代取。
+   */
+  function imageSrc(raw, base) {
+    var src = String(raw == null ? '' : raw).trim().replace(/^<|>$/g, '');
+    if (!src) return '';
+    if (/^(data|blob):/i.test(src) || /^https?:\/\//i.test(src)) return src;
+    if (/^\/\//.test(src)) return (location.protocol || 'http:') + src;
+    if (/^file:\/\//i.test(src)) {
+      try {
+        var url = new URL(src);
+        var path = decodeURIComponent(url.pathname);
+        if (url.host && url.host !== 'localhost') path = '//' + url.host + path;
+        if (/^\/[a-zA-Z]:/.test(path)) path = path.slice(1);
+        src = path;
+      } catch (e) {
+        return '';
       }
     }
+    var absolute = /^[a-zA-Z]:[\\/]/.test(src) || src.charAt(0) === '/' || /^\\\\/.test(src);
+    if (/^~\//.test(src)) {
+      // 别拼工作目录，交给主进程按用户目录展开
+      return '/api/local-image?p=' + encodeURIComponent(src);
+    }
+    if (!absolute) {
+      if (!base) return '';
+      src = joinPath(base, src);
+    }
+    return '/api/local-image?p=' + encodeURIComponent(src.replace(/\\/g, '/'));
+  }
+
+  /** `![](a.png "标题")` 里的 title 去掉，剩下的才是路径 */
+  function splitTitle(src) {
+    var text = String(src || '').trim();
+    var hit = text.match(/^(.*?)\s+(?:"[^"]*"|'[^']*')$/);
+    return hit ? hit[1] : text;
+  }
+
+  function mdInline(raw, base) {
+    var slots = [];
+    function hold(html) { slots.push(html); return '\u0001' + (slots.length - 1) + '\u0001'; }
+    var text = String(raw == null ? '' : raw);
+    // 行内代码先摘出来，里面的 * [ ] ` 不再参与后续语法
+    text = text.replace(/`([^`\n]+)`/g, function (whole, code) {
+      return hold('<code>' + esc(code) + '</code>');
+    });
+    text = text.replace(/!\[([^\]]*)\]\(\s*<?([^)>\n]+?)>?\s*\)/g, function (whole, alt, src) {
+      var url = imageSrc(splitTitle(src), base);
+      if (!url) return hold(esc(whole));
+      return hold('<img class="shot md-img" src="' + esc(url) + '" loading="lazy" alt="' + esc(alt) + '" />');
+    });
+    text = text.replace(/\[([^\]\n]+)\]\(\s*<?([^)>\s]+?)>?\s*\)/g, function (whole, label, href) {
+      // 只放行外链；file:// 之类在手机上点开也没用，降级成纯文字
+      if (!/^https?:\/\//i.test(href)) return hold(esc(label));
+      return hold('<a href="' + esc(href) + '" target="_blank" rel="noreferrer">' + esc(label) + '</a>');
+    });
+    text = esc(text);
+    text = text
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
+      .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+      .replace(/(^|[^*\w])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+    return text.replace(/\u0001(\d+)\u0001/g, function (whole, index) {
+      return slots[Number(index)] || '';
+    });
+  }
+
+  /** 表格分隔行：| --- | :---: | ---: | */
+  function isTableSep(line) {
+    var text = String(line || '').trim();
+    if (text.indexOf('-') < 0 || text.indexOf('|') < 0) return false;
+    return /^\|?[\s:|-]+\|[\s:|-]*$/.test(text) && /-{2,}/.test(text);
+  }
+
+  function splitRow(line) {
+    var text = String(line || '').trim();
+    if (text.charAt(0) === '|') text = text.slice(1);
+    if (text.charAt(text.length - 1) === '|') text = text.slice(0, -1);
+    return text.split('|').map(function (cell) { return cell.trim(); });
+  }
+
+  function renderText(raw, base) {
+    // CRLF 统一掉，否则 Windows 上写的内容末尾会多出 \r
+    var lines = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n').split('\n');
+    var out = '';
+    var i = 0;
+
+    while (i < lines.length) {
+      var line = lines[i];
+
+      // 代码块
+      var fence = line.match(/^\s{0,3}```\s*([^\s`]*)\s*$/);
+      if (fence) {
+        var body = [];
+        i += 1;
+        while (i < lines.length && !/^\s{0,3}```\s*$/.test(lines[i])) { body.push(lines[i]); i += 1; }
+        i += 1;
+        out += '<pre><code>' + esc(body.join('\n')) + '</code></pre>';
+        continue;
+      }
+
+      if (!line.trim()) { i += 1; continue; }
+
+      // 分隔线
+      if (/^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { out += '<hr />'; i += 1; continue; }
+
+      // 标题
+      var head = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+      if (head) {
+        var level = head[1].length;
+        out += '<h' + level + '>' + mdInline(head[2], base) + '</h' + level + '>';
+        i += 1;
+        continue;
+      }
+
+      // 表格：本行是表头，下一行是分隔行
+      if (line.indexOf('|') >= 0 && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        var cols = splitRow(line);
+        var aligns = splitRow(lines[i + 1]).map(function (marker) {
+          var left = marker.charAt(0) === ':';
+          var right = marker.charAt(marker.length - 1) === ':';
+          return left && right ? 'center' : right ? 'right' : '';
+        });
+        i += 2;
+        var rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].indexOf('|') >= 0) {
+          rows.push(splitRow(lines[i]));
+          i += 1;
+        }
+        // 列少时撑满气泡，列多时按内容展开 + 横向滚动
+        var table = '<div class="md-table"><table' + (cols.length <= 3 ? ' class="narrow"' : '') + '><thead><tr>';
+        for (var h = 0; h < cols.length; h += 1) {
+          table += '<th' + (aligns[h] ? ' style="text-align:' + aligns[h] + '"' : '') + '>' +
+            mdInline(cols[h], base) + '</th>';
+        }
+        table += '</tr></thead><tbody>';
+        for (var r = 0; r < rows.length; r += 1) {
+          table += '<tr>';
+          for (var c = 0; c < cols.length; c += 1) {
+            table += '<td' + (aligns[c] ? ' style="text-align:' + aligns[c] + '"' : '') + '>' +
+              mdInline(rows[r][c] == null ? '' : rows[r][c], base) + '</td>';
+          }
+          table += '</tr>';
+        }
+        out += table + '</tbody></table></div>';
+        continue;
+      }
+
+      // 列表（嵌套层级按缩进给个左边距，不建子列表 —— 手机上够看）
+      var bullet = line.match(/^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/);
+      if (bullet) {
+        var tag = /^\d/.test(bullet[2]) ? 'ol' : 'ul';
+        var items = [];
+        var indents = [];
+        while (i < lines.length) {
+          var hit = lines[i].match(/^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/);
+          if (!hit) {
+            // 缩进的续行并回上一条
+            if (items.length && lines[i].trim() && /^\s{2,}/.test(lines[i])) {
+              items[items.length - 1] += ' ' + lines[i].trim();
+              i += 1;
+              continue;
+            }
+            break;
+          }
+          var kind = /^\d/.test(hit[2]) ? 'ol' : 'ul';
+          if (kind !== tag && hit[1].length < 2) break;
+          items.push(hit[3]);
+          indents.push(hit[1].length);
+          i += 1;
+        }
+        out += '<' + tag + '>';
+        for (var n = 0; n < items.length; n += 1) {
+          out += '<li' + (indents[n] >= 2 ? ' style="margin-left:' + Math.min(indents[n] * 4, 48) + 'px"' : '') + '>' +
+            mdInline(items[n], base) + '</li>';
+        }
+        out += '</' + tag + '>';
+        continue;
+      }
+
+      // 引用
+      if (/^\s{0,3}>/.test(line)) {
+        var quote = [];
+        while (i < lines.length && /^\s{0,3}>/.test(lines[i])) {
+          quote.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
+          i += 1;
+        }
+        out += '<blockquote>' + renderText(quote.join('\n'), base) + '</blockquote>';
+        continue;
+      }
+
+      // 段落：连续普通行合成一段，行内单换行保留（模型回复常这么排版）
+      var para = [line];
+      i += 1;
+      while (i < lines.length) {
+        var next = lines[i];
+        if (!next.trim()) break;
+        if (/^\s{0,3}```/.test(next)) break;
+        if (/^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(next)) break;
+        if (/^\s{0,3}#{1,6}\s/.test(next)) break;
+        if (/^\s{0,3}>/.test(next)) break;
+        if (/^\s*(?:[-*+]|\d{1,9}[.)])\s+/.test(next)) break;
+        if (next.indexOf('|') >= 0 && i + 1 < lines.length && isTableSep(lines[i + 1])) break;
+        para.push(next);
+        i += 1;
+      }
+      out += '<p>' + para.map(function (text) { return mdInline(text, base); }).join('<br />') + '</p>';
+    }
+
     return out;
   }
 
@@ -940,21 +1202,23 @@
     }).join('');
   }
 
-  function messageHtml(message) {
+  function messageHtml(message, base) {
     if (message.role === 'note') {
+      // bash 输出/日志按原文等宽显示，这里不要走 markdown：`| --- |` 会被当成表格
       return '<div class="msg note">' +
         (message.text ? '<div class="bubble">' + esc(message.text) + '</div>' : '') +
         shotsHtml(message.images) + '</div>';
     }
     if (message.role === 'user') {
-      return '<div class="msg user"><div class="bubble">' + renderText(message.text) + shotsHtml(message.images) + '</div>' +
+      return '<div class="msg user"><div class="bubble">' + renderText(message.text, base) + shotsHtml(message.images) + '</div>' +
         '<div class="meta">' + fmtTime(message.timestamp) + '</div></div>';
     }
     var html = '<div class="msg assistant">';
     if (message.thinking) {
       html += '<details class="think"><summary>思考过程</summary><div>' + esc(message.thinking) + '</div></details>';
     }
-    if (message.text) html += '<div class="bubble">' + renderText(message.text) + '</div>';
+    if (message.text) html += '<div class="bubble">' + renderText(message.text, base) + '</div>';
+    if (message.images && message.images.length) html += shotsHtml(message.images);
     if (message.tools && message.tools.length) {
       html += '<div class="tools">' + message.tools.map(function (tool) {
         return '<span class="tool' + (tool.status === 'error' ? ' err' : '') + '">' + esc(tool.name) + '</span>';
@@ -978,14 +1242,17 @@
       return;
     }
     var messages = state.messages[state.current] || [];
-    var html = messages.map(messageHtml).join('');
+    var pane = findPane(state.current);
+    // 相对路径图片按会话工作目录解析，模型常写 `docs/a.png` 这种
+    var base = pane ? pane.projectPath : '';
+    var html = messages.map(function (message) { return messageHtml(message, base); }).join('');
     var live = state.live[state.current];
     if (live && (live.text || live.thinking || (live.tools && live.tools.length))) {
       html += '<div class="msg assistant" id="liveMsg">';
       if (live.thinking) {
         html += '<details class="think" open><summary>思考中</summary><div>' + esc(live.thinking) + '</div></details>';
       }
-      if (live.text) html += '<div class="bubble">' + renderText(live.text) + '<span class="caret"></span></div>';
+      if (live.text) html += '<div class="bubble">' + renderText(live.text, base) + '<span class="caret"></span></div>';
       if (live.tools && live.tools.length) {
         html += '<div class="tools">' + live.tools.map(function (tool) {
           return '<span class="tool">' + esc(tool.name) + '</span>';
@@ -1012,9 +1279,11 @@
     var existing = $('liveMsg');
     if (!live) { renderLog(); return; }
     if (!existing) { renderLog(); return; }
+    var pane = findPane(state.current);
+    var base = pane ? pane.projectPath : '';
     var html = '';
     if (live.thinking) html += '<details class="think" open><summary>思考中</summary><div>' + esc(live.thinking) + '</div></details>';
-    if (live.text) html += '<div class="bubble">' + renderText(live.text) + '<span class="caret"></span></div>';
+    if (live.text) html += '<div class="bubble">' + renderText(live.text, base) + '<span class="caret"></span></div>';
     if (live.tools && live.tools.length) {
       html += '<div class="tools">' + live.tools.map(function (tool) {
         return '<span class="tool">' + esc(tool.name) + '</span>';
