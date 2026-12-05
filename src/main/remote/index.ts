@@ -164,7 +164,7 @@ export class RemoteManager {
       newSession: (projectId) => this.newSession(projectId),
       messages: (paneId) => this.messages(paneId),
       live: (paneId) => this.liveOf(paneId),
-      prompt: (paneId, text, images) => this.prompt(paneId, text, images),
+      prompt: (paneId, text, images, options) => this.prompt(paneId, text, images, options),
       abort: (paneId) => this.abort(paneId),
       respondUi: (paneId, payload) => this.respondUi(paneId, payload),
       image: (name) => this.images.resolve(name),
@@ -1072,7 +1072,24 @@ export class RemoteManager {
     }
   }
 
-  private async prompt(paneId: string, text: string, images: RemoteImageInput[] = []): Promise<void> {    if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
+  private async prompt(
+    paneId: string,
+    text: string,
+    images: RemoteImageInput[] = [],
+    options: { interrupt?: boolean } = {}
+  ): Promise<void> {
+    if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
+    if (options.interrupt) {
+      // 手机端「打断这一轮、马上说下一句」：先 abort 再发。
+      // abort 返回时 pi 一般已经收敛（agent_settled 先到），这里再等一小会儿兜底，
+      // 真等不到就直接发 —— 后面撞 already processing 会补 followUp 排队托底。
+      await this.abort(paneId)
+      for (let i = 0; i < 12; i += 1) {
+        const pane = this.registry.get(paneId)
+        if (!pane || !pane.streaming) break
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+    }
     const command: PiRecord = { type: 'prompt', message: text }
     if (images.length) command.images = images
     // 带图时 pi 要先按模型限制缩放，给足时间

@@ -44,7 +44,7 @@ export interface RemoteBackend {
   newSession(projectId: string): Promise<string>
   messages(paneId: string): Promise<RemoteMessage[]>
   live(paneId: string): { text: string; thinking: string; tools: { id: string; name: string }[]; streaming: boolean }
-  prompt(paneId: string, text: string, images: RemoteImageInput[]): Promise<void>
+  prompt(paneId: string, text: string, images: RemoteImageInput[], options?: { interrupt?: boolean }): Promise<void>
   abort(paneId: string): Promise<void>
   respondUi(paneId: string, payload: PiRecord): void
   /** 按文件名取回手机端图片（内容寻址，只在本机磁盘内） */
@@ -580,7 +580,8 @@ export class RemoteServer {
         return
       }
       try {
-        await this.backend.prompt(paneId, text, parsed.images)
+        // interrupt：手机上「打断这一轮、马上说下一句」，主进程先 abort 再发
+        await this.backend.prompt(paneId, text, parsed.images, { interrupt: body.interrupt === true })
         sendJson(res, 200, { ok: true })
       } catch (error) {
         sendJson(res, 400, { error: error instanceof Error ? error.message : '发送失败' })
