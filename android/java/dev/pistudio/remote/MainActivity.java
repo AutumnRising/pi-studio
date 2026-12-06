@@ -45,6 +45,8 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
     private static final int REQ_QR = 1001;
     private static final int REQ_IMAGES = 1002;
+    /** 文件面上传：系统文件选择器 */
+    static final int REQUEST_UPLOAD = 1003;
     private static final Pattern CODE_IN_URL = Pattern.compile("[#?&]p=(\\d{6,8})");
     private static final Pattern ANY_URL = Pattern.compile("(https?://\\S+)", Pattern.CASE_INSENSITIVE);
 
@@ -53,6 +55,7 @@ public class MainActivity extends Activity {
     private ConnectScreen connect;
     private HomeScreen home;
     private ChatScreen chat;
+    private Files files;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<Data.Pane> panes = new ArrayList<>();
@@ -163,6 +166,11 @@ public class MainActivity extends Activity {
                     }
                 });
             }
+
+            @Override
+            public void onFiles() {
+                showFiles();
+            }
         });
 
         chat = new ChatScreen(this, new ChatScreen.Listener() {
@@ -230,8 +238,22 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         root.addView(connect.view(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        files = new Files(this, api, new Files.Listener() {
+            @Override
+            public void onBack() {
+                showHome();
+            }
+
+            @Override
+            public void onPickUpload(String dir) {
+                files.pickUpload();
+            }
+        });
+        root.addView(files.view(), new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         chat.view().setVisibility(View.GONE);
         connect.view().setVisibility(View.GONE);
+        files.view().setVisibility(View.GONE);
 
         home.setDevice(api.deviceName(), api.hostLabel());
         home.setConnected(false);
@@ -287,6 +309,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (files.view().getVisibility() == View.VISIBLE) {
+            if (files.back()) return;
+            showHome();
+            return;
+        }
         if (chat.view().getVisibility() == View.VISIBLE) {
             closeChat();
             return;
@@ -308,10 +335,19 @@ public class MainActivity extends Activity {
 
     // ---- 页面切换 ----
 
+    private void showFiles() {
+        chat.view().setVisibility(View.GONE);
+        connect.view().setVisibility(View.GONE);
+        home.view().setVisibility(View.GONE);
+        files.view().setVisibility(View.VISIBLE);
+        if (files.currentDir().isEmpty()) files.load("");
+    }
+
     private void showHome() {
         home.setCertPinned(api.hasPin());
         chat.view().setVisibility(View.GONE);
         connect.view().setVisibility(View.GONE);
+        files.view().setVisibility(View.GONE);
         home.view().setVisibility(View.VISIBLE);
         connectFromHome = false;
     }
@@ -1515,6 +1551,11 @@ public class MainActivity extends Activity {
                 uris.add(data.getData());
             }
             if (!uris.isEmpty()) chat.addAttachments(uris);
+            return;
+        }
+
+        if (requestCode == REQUEST_UPLOAD && data != null && data.getData() != null) {
+            files.uploadUri(data.getData());
         }
     }
 }

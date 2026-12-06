@@ -1,10 +1,10 @@
 import { timingSafeEqual } from 'node:crypto'
 import { randomInt } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir, networkInterfaces } from 'node:os'
 import { request as httpsRequest } from 'node:https'
-import { extname, isAbsolute, join, normalize } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, normalize } from 'node:path'
 import { shell } from 'electron'
 import QRCode from 'qrcode'
 import type {
@@ -15,6 +15,9 @@ import type {
   RemoteCapabilityKind,
   RemoteConfig,
   RemoteDeviceInfo,
+  RemoteFileContent,
+  RemoteFileEntry,
+  RemoteFileList,
   RemoteLibrary,
   RemoteMessage,
   RemoteModels,
@@ -73,9 +76,31 @@ const LOCAL_IMAGE_MIME: Record<string, string> = {
   '.gif': 'image/gif'
 }
 
+/** 下载用的 content-type：只求「浏览器点开别乱码」，未知类型退回二进制流 */
+function mimeOf(file: string): string {
+  const ext = extname(file).toLowerCase()
+  const known: Record<string, string> = {
+    ...LOCAL_IMAGE_MIME,
+    '.txt': 'text/plain; charset=utf-8',
+    '.md': 'text/markdown; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.csv': 'text/csv; charset=utf-8',
+    '.html': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.ts': 'text/plain; charset=utf-8',
+    '.py': 'text/plain; charset=utf-8',
+    '.log': 'text/plain; charset=utf-8',
+    '.pdf': 'application/pdf',
+    '.zip': 'application/zip',
+    '.mp4': 'video/mp4',
+    '.mp3': 'audio/mpeg'
+  }
+  return known[ext] ?? 'application/octet-stream'
+}
+
 /** 本机局域网 IPv4：手机与电脑同一 WiFi 时可以直接用这个地址，不依赖任何隧道 */
-function lanAddresses(): string[] {
-  const result: string[] = []
+function lanAddresses(): string[] {  const result: string[] = []
   for (const list of Object.values(networkInterfaces())) {
     for (const item of list ?? []) {
       if (item.family !== 'IPv4' || item.internal) continue
@@ -195,6 +220,14 @@ export class RemoteManager {
       setCapability: (input) => this.setCapability(input),
       settings: () => this.remoteSettings(),
       updateSettings: (patch) => this.updateRemoteSettings(patch),
+      listFiles: (path) => this.listFiles(path),
+      readFile: (path) => this.readTextFile(path),
+      writeFile: (path, content) => this.writeTextFile(path, content),
+      makeDirectory: (path) => this.makeDirectory(path),
+      renameEntry: (path, name) => this.renameEntry(path, name),
+      deleteEntry: (path) => this.deleteEntry(path),
+      downloadInfo: (path) => this.downloadInfo(path),
+      saveUpload: (dir, name, data) => this.saveUpload(dir, name, data),
       touch: (deviceId) => this.devices.touch(deviceId)
     })
     this.tunnel = new CloudflaredTunnel({
@@ -1377,6 +1410,145 @@ export class RemoteManager {
     // 桌面渲染层的主题、发送键等立刻跟上
     if (saved) this.deps.send('app:settings', saved)
     return this.remoteSettings()
+  }
+
+  // ——— 第二批：项目面 ——
+  //
+  // 手机能读写的范围严格限定在「项目列表里的目录」以内：
+  // 任何路径先过 assertProjectPath，越界一律拒绝 —— 不靠前端传什么就信什么。
+
+  /** Windows 上大小写不敏感，比较前先归一 */
+  private static samePath(a: string, b: string): boolean {
+    return normalize(a).toLowerCase() === normalize(b).toLowerCase()
+  }
+
+  private async assertProjectPath(raw: unknown, allowRoot = false): Promise<{ path: string; root: string }> {
+    const wanted = normalize(String(raw ?? '').trim())
+    if (!wanted) throw new Error('缺少路径')
+    if (!isAbsolute(wanted)) throw new Error('路径必须是绝对路径')
+    const projects = await this.deps.listProjects()
+    const hit = projects.find((project) => isPathInside(wanted, project.path))
+    if (!hit) throw new Error('只能操作项目目录里的文件')
+    if (!allowRoot && RemoteManager.samePath(wanted, hit.path)) throw new Error('这是项目根目录，不能这样操作')
+    return { path: wanted, root: hit.path }
+  }
+
+  /** 空路径 → 项目根列表；否则列目录 */
+  private async listFiles(rawPath: unknown): Promise<RemoteFileList> {
+    const wanted = String(rawPath ?? '').trim()
+    if (!wanted) {
+      const projects = await this.deps.listProjects()
+      const entries: RemoteFileEntry[] = projects
+        .filter((project) => !project.archived)
+        .map((project) => ({
+          name: project.name || basename(project.path),
+          path: project.path,
+          dir: true,
+          size: 0,
+          mtime: 0
+        }))
+      return { path: '', entries }
+    }
+    const { path, root } = await this.assertProjectPath(wanted, true)
+    const info = await stat(path).catch(() => null)
+    if (!info?.isDirectory()) throw new Error('这个目录不存在')
+    const dirents = await readdir(path, { withFileTypes: true })
+    const entries: RemoteFileEntry[] = []
+    for (const dirent of dirents) {
+      const full = join(path, dirent.name)
+      let size = 0
+      let mtime = 0
+      if (!dirent.isDirectory()) {
+        const fileInfo = await stat(full).catch(() => null)
+        size = fileInfo?.size ?? 0
+        mtime = fileInfo?.mtimeMs ?? 0
+      }
+      entries.push({ name: dirent.name, path: full, dir: dirent.isDirectory(), size, mtime })
+    }
+    // 目录在前，再按名字排序：手机上翻项目目录最常用的就是这两条
+    entries.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, 'zh') : a.dir ? -1 : 1))
+    const parent = RemoteManager.samePath(path, root) ? undefined : dirname(path)
+    return { path, root, parent, entries }
+  }
+
+  /** 文本预览：超过上限只读前一段并标记 truncated，避免手机把大文件整个吞下去 */
+  private async readTextFile(rawPath: unknown): Promise<RemoteFileContent> {
+    const { path } = await this.assertProjectPath(rawPath)
+    const info = await stat(path).catch(() => null)
+    if (!info?.isFile()) throw new Error('这个文件不存在')
+    const limit = 512 * 1024
+    const buffer = await readFile(path)
+    const slice = buffer.subarray(0, limit)
+    const binary = slice.includes(0)
+    return {
+      path,
+      name: basename(path),
+      size: info.size,
+      mtime: info.mtimeMs,
+      text: binary ? '' : slice.toString('utf8'),
+      binary,
+      truncated: buffer.length > limit
+    }
+  }
+
+  private async writeTextFile(rawPath: unknown, content: string): Promise<RemoteFileContent> {
+    const { path } = await this.assertProjectPath(rawPath)
+    const info = await stat(path).catch(() => null)
+    if (info && !info.isFile()) throw new Error('目标不是文件')
+    try {
+      await writeFile(path, content, 'utf8')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      // Windows 保留名（nul/con/aux）会以 EPERM 冒出来，原始报错手机上看不懂
+      if (code === 'EPERM' || code === 'EACCES') {
+        throw new Error('写不进去：文件被占用，或者名字是 Windows 不允许的（如 nul、con、aux）')
+      }
+      throw error
+    }
+    return this.readTextFile(path)
+  }
+
+  private async makeDirectory(rawPath: unknown): Promise<void> {
+    const { path } = await this.assertProjectPath(rawPath)
+    await mkdir(path, { recursive: true })
+  }
+
+  private async renameEntry(rawPath: unknown, name: string): Promise<RemoteFileList> {
+    const { path, root } = await this.assertProjectPath(rawPath)
+    const clean = name.trim()
+    if (!clean || /[\\/]/u.test(clean) || clean === '.' || clean === '..') throw new Error('文件名不合法')
+    const target = join(dirname(path), clean)
+    if (!isPathInside(target, root)) throw new Error('只能改项目目录里的文件')
+    if (existsSync(target) && !RemoteManager.samePath(target, path)) throw new Error('同名文件已存在')
+    await rename(path, target)
+    return this.listFiles(dirname(path))
+  }
+
+  /** 删除走回收站，和电脑上一致，误删还能捞回来 */
+  private async deleteEntry(rawPath: unknown): Promise<void> {
+    const { path } = await this.assertProjectPath(rawPath)
+    if (!existsSync(path)) throw new Error('这个条目已经不在了，刷新一下看看')
+    await shell.trashItem(normalize(path))
+  }
+
+  /** 下载：只回文件信息，真正的字节流由 server 直出 */
+  private async downloadInfo(rawPath: unknown): Promise<{ file: string; name: string; mime: string; size: number }> {
+    const { path } = await this.assertProjectPath(rawPath)
+    const info = await stat(path).catch(() => null)
+    if (!info?.isFile()) throw new Error('这个文件不存在')
+    return { file: path, name: basename(path), mime: mimeOf(path), size: info.size }
+  }
+
+  /** 上传：multipart 太重，直接收原始字节，文件名走查询参数 */
+  private async saveUpload(rawDir: unknown, name: string, data: Buffer): Promise<RemoteFileEntry> {
+    const { path, root } = await this.assertProjectPath(rawDir, true)
+    const clean = name.trim().replace(/[\\/]+/gu, '_')
+    if (!clean || clean === '.' || clean === '..') throw new Error('文件名不合法')
+    const target = join(path, clean)
+    if (!isPathInside(target, root)) throw new Error('只能写项目目录里的文件')
+    if (data.length > 64 * 1024 * 1024) throw new Error('单个文件不能超过 64MB')
+    await writeFile(target, data)
+    return { name: clean, path: target, dir: false, size: data.length, mtime: Date.now() }
   }
 
   private async prompt(

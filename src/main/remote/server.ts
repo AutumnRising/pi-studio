@@ -13,6 +13,9 @@ import type {
   RemoteCapabilities,
   RemoteCapabilityKind,
   RemoteSettings,
+  RemoteFileContent,
+  RemoteFileEntry,
+  RemoteFileList,
   PiRecord
 } from '@shared/types'
 import mobileHtml from './mobile.html?raw'
@@ -26,6 +29,8 @@ const MAX_IMAGES_TOTAL = 16 * 1024 * 1024
 const MAX_PROMPT_BODY = 24 * 1024 * 1024
 /** 模型正文里引用的本地图片，单张上限（模型常贴截图，给宽一点） */
 const MAX_LOCAL_IMAGE_BYTES = 16 * 1024 * 1024
+/** 手机上传单个文件上限；再大应该走电脑 */
+const MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 
 /**
  * 需要 manage 权限的写接口。新增写接口时把它加进来，
@@ -109,6 +114,16 @@ export interface RemoteBackend {
   }): Promise<RemoteCapabilities>
   settings(): Promise<RemoteSettings>
   updateSettings(patch: Partial<RemoteSettings>): Promise<RemoteSettings>
+
+  // —— 第二批：项目面（文件） ——
+  listFiles(path: string): Promise<RemoteFileList>
+  readFile(path: string): Promise<RemoteFileContent>
+  writeFile(path: string, content: string): Promise<RemoteFileContent>
+  makeDirectory(path: string): Promise<void>
+  renameEntry(path: string, name: string): Promise<RemoteFileList>
+  deleteEntry(path: string): Promise<void>
+  downloadInfo(path: string): Promise<{ file: string; name: string; mime: string; size: number }>
+  saveUpload(dir: string, name: string, data: Buffer): Promise<RemoteFileEntry>
 
   touch(deviceId: string): Promise<void>
 }
@@ -236,6 +251,31 @@ function readBody(req: IncomingMessage, limit = MAX_JSON_BODY): Promise<PiRecord
   })
 }
 
+/** 上传走原始字节：multipart 解析没必要，文件名用查询参数带过来 */
+function readRaw(req: IncomingMessage, limit: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    let overflow = false
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => {
+      if (overflow) return
+      size += chunk.length
+      if (size > limit) {
+        overflow = true
+        chunks.length = 0
+        reject(new Error('文件超过上限'))
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (overflow) return
+      resolve(Buffer.concat(chunks))
+    })
+    req.on('error', reject)
+  })
+}
+
 /**
  * 手机接入的 HTTP 层：只监听回环地址，公网可达性交给隧道。
  * 接口是白名单式的，手机永远拿不到通用的 pi RPC 通道。
@@ -252,6 +292,8 @@ export class RemoteServer {
   private imageHits = new Map<string, { count: number; resetAt: number }>()
   /** 管理面写操作（改名/删会话/换模型/开关能力/改设置）按设备限流 */
   private manageHits = new Map<string, { count: number; resetAt: number }>()
+  /** 文件面：翻目录会连续触发，给得比管理面宽一些，但仍要防脚本狂刷 */
+  private fileHits = new Map<string, { count: number; resetAt: number }>()
 
   constructor(private backend: RemoteBackend) {}
 
@@ -707,6 +749,77 @@ export class RemoteServer {
         sendJson(res, 400, { error: error instanceof Error ? error.message : '操作失败' })
         return
       }
+    }
+
+    // ——— 第二批：项目面。文件读写一律要 files 权限，读也不放行 ———
+    if (path === '/api/files' || path.startsWith('/api/file')) {
+      if (!this.backend.can('files')) {
+        sendJson(res, 403, { error: '手机没有文件权限：请在电脑上打开 设置 → 手机接入 → 手机权限' })
+        return
+      }
+      if (this.limited(this.fileHits, device.id, 240, 60_000)) {
+        sendJson(res, 429, { error: '文件操作过于频繁，请稍后再试' })
+        return
+      }
+      try {
+        if (path === '/api/files' && req.method === 'GET') {
+          sendJson(res, 200, await this.backend.listFiles(url.searchParams.get('path') ?? ''))
+          return
+        }
+        if (path === '/api/file' && req.method === 'GET') {
+          sendJson(res, 200, await this.backend.readFile(url.searchParams.get('path') ?? ''))
+          return
+        }
+        // 下载直出字节流，不套 JSON：手机点一下就能交给浏览器/下载目录
+        if (path === '/api/file/download' && req.method === 'GET') {
+          const hit = await this.backend.downloadInfo(url.searchParams.get('path') ?? '')
+          res.writeHead(200, {
+            'content-type': hit.mime,
+            'content-length': String(hit.size),
+            'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(hit.name)}`,
+            'cache-control': 'no-store'
+          })
+          createReadStream(hit.file).pipe(res)
+          return
+        }
+        if (path === '/api/file/upload' && req.method === 'POST') {
+          const dir = url.searchParams.get('dir') ?? ''
+          const name = url.searchParams.get('name') ?? ''
+          if (!dir || !name) {
+            sendJson(res, 400, { error: '上传需要目录和文件名' })
+            return
+          }
+          const data = await readRaw(req, MAX_UPLOAD_BYTES)
+          sendJson(res, 200, await this.backend.saveUpload(dir, name, data))
+          return
+        }
+        if (req.method === 'POST') {
+          const body = await readBody(req).catch(() => ({}) as Record<string, unknown>)
+          const target = String(body.path ?? '').trim()
+          if (path === '/api/file') {
+            sendJson(res, 200, await this.backend.writeFile(target, String(body.content ?? '')))
+            return
+          }
+          if (path === '/api/file/mkdir') {
+            await this.backend.makeDirectory(target)
+            sendJson(res, 200, { ok: true })
+            return
+          }
+          if (path === '/api/file/rename') {
+            sendJson(res, 200, await this.backend.renameEntry(target, String(body.name ?? '')))
+            return
+          }
+          if (path === '/api/file/delete') {
+            await this.backend.deleteEntry(target)
+            sendJson(res, 200, { ok: true })
+            return
+          }
+        }
+        sendJson(res, 404, { error: '不支持的文件操作' })
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : '文件操作失败' })
+      }
+      return
     }
 
     if (path === '/api/open' && req.method === 'POST') {

@@ -461,4 +461,73 @@ public final class Data {
         if ("max".equals(level)) return "最大";
         return level == null ? "" : level;
     }
+
+    // ---- 第二批：项目面（文件） ----
+
+    public static class FileEntry {
+        public String name = "";
+        public String path = "";
+        public boolean dir;
+        public long size;
+        public long mtime;
+    }
+
+    public static class FileList {
+        public String path = "";
+        public String parent = "";
+        public String root = "";
+        public final List<FileEntry> entries = new ArrayList<>();
+    }
+
+    public static class FileContent {
+        public String path = "";
+        public String name = "";
+        public String text = "";
+        public long size;
+        public long mtime;
+        public boolean binary;
+        public boolean truncated;
+    }
+
+    public static FileList fileList(JSONObject object) {
+        FileList out = new FileList();
+        if (object == null) return out;
+        out.path = object.optString("path", "");
+        out.parent = object.optString("parent", "");
+        out.root = object.optString("root", "");
+        JSONArray entries = object.optJSONArray("entries");
+        if (entries == null) return out;
+        for (int i = 0; i < entries.length(); i += 1) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item == null) continue;
+            FileEntry entry = new FileEntry();
+            entry.name = item.optString("name", "");
+            entry.path = item.optString("path", "");
+            entry.dir = item.optBoolean("dir", false);
+            entry.size = item.optLong("size", 0);
+            entry.mtime = item.optLong("mtime", 0);
+            if (!entry.path.isEmpty()) out.entries.add(entry);
+        }
+        return out;
+    }
+
+    public static FileContent fileContent(JSONObject object) {
+        FileContent out = new FileContent();
+        if (object == null) return out;
+        out.path = object.optString("path", "");
+        out.name = object.optString("name", "");
+        out.text = object.optString("text", "");
+        out.size = object.optLong("size", 0);
+        out.mtime = object.optLong("mtime", 0);
+        out.binary = object.optBoolean("binary", false);
+        out.truncated = object.optBoolean("truncated", false);
+        return out;
+    }
+
+    /** 文件大小：手机上不需要精确字节数，按 KB / MB 显示就够 */
+    public static String bytes(long size) {
+        if (size < 1024) return size + " B";
+        if (size < 1024 * 1024) return String.format(Locale.US, "%.1f KB", size / 1024.0);
+        return String.format(Locale.US, "%.1f MB", size / (1024.0 * 1024.0));
+    }
 }

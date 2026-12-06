@@ -716,6 +716,43 @@ export interface RemoteSettings {
   permissions: RemotePermissions
 }
 
+// —— 第二批：项目面（文件） ——
+
+/** 目录里的一个条目；path 是绝对路径，手机端只回传它，不自己拼 */
+export interface RemoteFileEntry {
+  name: string
+  path: string
+  dir: boolean
+  /** 字节数，目录为 0 */
+  size: number
+  /** 毫秒时间戳；读不到时退化为 0 */
+  mtime: number
+}
+
+/** 一次目录列表；path 为空表示「项目根列表」 */
+export interface RemoteFileList {
+  /** 当前目录绝对路径，空串表示正在展示项目列表 */
+  path: string
+  /** 上一级目录；已经在项目根时为 undefined */
+  parent?: string
+  /** 当前目录所属项目根（用于显示「回到项目根」） */
+  root?: string
+  entries: RemoteFileEntry[]
+}
+
+/** 文本预览；二进制只回文件信息，让手机端给下载入口 */
+export interface RemoteFileContent {
+  path: string
+  name: string
+  size: number
+  mtime: number
+  /** UTF-8 文本；binary 为 true 时是空串 */
+  text: string
+  binary: boolean
+  /** 超过上限被截断：手机端不允许直接保存，避免把文件后半截写没 */
+  truncated: boolean
+}
+
 export interface AppSettings {
   theme: ThemeMode
   density: Density

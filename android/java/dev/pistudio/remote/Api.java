@@ -639,6 +639,102 @@ public class Api {
         return post("/api/session/fork", body, 30_000);
     }
 
+    // ---- 第二批：项目面（文件） ----
+
+    public Data.FileList listFiles(String path) throws Failure {
+        String query = path == null || path.isEmpty() ? "" : "?path=" + enc(path);
+        return Data.fileList(parse(exec("GET", "/api/files" + query, null, 20_000)));
+    }
+
+    public Data.FileContent readFile(String path) throws Failure {
+        return Data.fileContent(parse(exec("GET", "/api/file?path=" + enc(path), null, 40_000)));
+    }
+
+    public Data.FileContent writeFile(String path, String content) throws Failure {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("path", path);
+            body.put("content", content == null ? "" : content);
+        } catch (Exception error) {
+            throw new Failure(0, "写入参数错误");
+        }
+        return Data.fileContent(post("/api/file", body, 40_000));
+    }
+
+    public void makeDirectory(String path) throws Failure {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("path", path);
+        } catch (Exception error) {
+            throw new Failure(0, "新建目录参数错误");
+        }
+        post("/api/file/mkdir", body, 20_000);
+    }
+
+    public Data.FileList renameEntry(String path, String name) throws Failure {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("path", path);
+            body.put("name", name);
+        } catch (Exception error) {
+            throw new Failure(0, "重命名参数错误");
+        }
+        return Data.fileList(post("/api/file/rename", body, 25_000));
+    }
+
+    public void deleteEntry(String path) throws Failure {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("path", path);
+        } catch (Exception error) {
+            throw new Failure(0, "删除参数错误");
+        }
+        post("/api/file/delete", body, 25_000);
+    }
+
+    /** 上传：body 就是文件字节，名字和目录走查询参数 */
+    public void upload(String dir, String name, byte[] data) throws Failure {
+        execRaw("POST", "/api/file/upload?dir=" + enc(dir) + "&name=" + enc(name), data, 120_000);
+    }
+
+    public String downloadUrl(String path) {
+        return base + "/api/file/download?path=" + enc(path);
+    }
+
+    /** 和 exec 一样的鉴权与错误处理，只是 body 换成原始字节 */
+    private String execRaw(String method, String path, byte[] body, int readTimeout) throws Failure {
+        HttpURLConnection conn = null;
+        try {
+            conn = open(base + path);
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(CONNECT_TIMEOUT);
+            conn.setReadTimeout(readTimeout);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", "PiStudio/" + APP_VERSION + " (Android " + Build.VERSION.RELEASE + ")");
+            conn.setRequestProperty("ngrok-skip-browser-warning", "1");
+            conn.setRequestProperty("x-device-name", URLEncoder.encode(deviceName, "UTF-8"));
+            if (!token.isEmpty()) conn.setRequestProperty("Cookie", "pi_remote=" + token);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/octet-stream");
+            conn.setFixedLengthStreamingMode(body.length);
+            OutputStream out = conn.getOutputStream();
+            out.write(body);
+            out.flush();
+            out.close();
+            int status = conn.getResponseCode();
+            captureCookie(conn);
+            String payload = readAll(status >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            if (status >= 400) throw new Failure(status, messageOf(payload, status));
+            return payload;
+        } catch (Failure failure) {
+            throw failure;
+        } catch (Exception error) {
+            throw new Failure(0, "上传失败：" + (error.getMessage() == null ? "未知错误" : error.getMessage()));
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     public void selectModel(String paneId, String key) throws Failure {
         try {
             JSONObject body = new JSONObject();

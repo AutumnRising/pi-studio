@@ -52,6 +52,9 @@ public class HomeScreen {
 
         /** 「我的 → 设置」 */
         void onSettings();
+
+        /** 「我的 → 文件」：翻项目目录、看改文件 */
+        void onFiles();
     }
 
     private static final int TAB_PANES = 0;
@@ -642,6 +645,14 @@ public class HomeScreen {
                     @Override
                     public void onClick(View view) {
                         listener.onCapabilities();
+                    }
+                }));
+        manage.addView(Ui.line(activity));
+        manage.addView(actionRow("文件", "翻项目目录、看改文件、上传下载", R.drawable.ic_folder,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View view) {
+                        listener.onFiles();
                     }
                 }));
         manage.addView(Ui.line(activity));
