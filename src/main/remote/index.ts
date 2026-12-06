@@ -42,6 +42,7 @@ import { DeviceStore } from './devices'
 import { normalizeRemoteMessages } from './format'
 import { RemoteImages } from './images'
 import { PaneRegistry } from './registry'
+import { RemoteTerminal } from './terminal'
 import { RemoteServer, type RemoteImageInput } from './server'
 import { NgrokTunnel, downloadNgrok, resolveNgrok } from './ngrok'
 import {
@@ -192,6 +193,13 @@ export class RemoteManager {
   private probeTimer: NodeJS.Timeout | null = null
   /** 手机端图片落地仓库（内容寻址），消息里只带 /api/image/... 引用 */
   private images = new RemoteImages(join(userDataDir(), 'remote-images'))
+  /** 手机端终端：一个进程、一条命令一次 spawn，见 terminal.ts 里的取舍说明 */
+  private terminal = new RemoteTerminal({
+    cwd: async () => {
+      const projects = await this.deps.listProjects()
+      return projects.find((project) => !project.archived)?.path ?? homedir()
+    }
+  })
 
   constructor(private deps: RemoteDeps) {
     this.server = new RemoteServer({
@@ -228,6 +236,10 @@ export class RemoteManager {
       deleteEntry: (path) => this.deleteEntry(path),
       downloadInfo: (path) => this.downloadInfo(path),
       saveUpload: (dir, name, data) => this.saveUpload(dir, name, data),
+      terminalState: (since) => this.terminal.state(since),
+      terminalRun: (line) => this.terminal.run(line),
+      terminalStop: () => this.terminal.stop(),
+      terminalClear: () => this.terminal.clear(),
       touch: (deviceId) => this.devices.touch(deviceId)
     })
     this.tunnel = new CloudflaredTunnel({
@@ -1626,6 +1638,7 @@ export class RemoteManager {
     this.ngrok.stop()
     await this.sakura.stop()
     this.sign.dispose()
+    this.terminal.dispose()
     if (this.probeTimer) {
       clearTimeout(this.probeTimer)
       this.probeTimer = null

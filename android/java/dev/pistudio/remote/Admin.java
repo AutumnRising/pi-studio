@@ -519,6 +519,13 @@ public final class Admin {
         body.addView(switchRow(activity, "默认展开工具调用", "消息流里的工具卡片", settings.optBoolean("expandTools", false),
                 value -> putQuietly(patch, "expandTools", value)));
 
+        body.addView(Ui.space(activity, 10));
+        body.addView(title(activity, "这台手机能做什么"));
+        body.addView(note(activity, "管理面：改会话名、删会话、切模型与思考等级、开关技能、改设置。"));
+        body.addView(note(activity, "文件：翻项目目录、看改文件、上传下载。"));
+        body.addView(note(activity, "终端：在电脑上敲任意命令、看实时输出。"));
+        body.addView(note(activity, "文件与终端涉及把电脑交出去，只能在电脑的「设置 → 手机接入 → 手机能做什么」里打开，手机不能给自己提权。"));
+
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(body);
         final AlertDialog dialog = new AlertDialog.Builder(activity)

@@ -530,4 +530,38 @@ public final class Data {
         if (size < 1024 * 1024) return String.format(Locale.US, "%.1f KB", size / 1024.0);
         return String.format(Locale.US, "%.1f MB", size / (1024.0 * 1024.0));
     }
+
+    /** 终端一屏的状态：服务端每次回增量，手机端自己累积 */
+    public static class TermState {
+        public String cwd = "";
+        public boolean running;
+        public int seq;
+        public int exitCode = Integer.MIN_VALUE;
+        public String chunk = "";
+        public String output = "";
+        public String shell = "";
+    }
+
+    public static TermState termState(JSONObject object) {
+        TermState out = new TermState();
+        if (object == null) return out;
+        out.cwd = object.optString("cwd", "");
+        out.running = object.optBoolean("running", false);
+        out.seq = object.optInt("seq", 0);
+        if (object.isNull("exitCode")) out.exitCode = Integer.MIN_VALUE;
+        else out.exitCode = object.optInt("exitCode", Integer.MIN_VALUE);
+        out.chunk = object.optString("chunk", "");
+        out.output = object.optString("output", "");
+        out.shell = object.optString("shell", "");
+        return out;
+    }
+
+    /** 终端里显示目录：去掉盘符前缀太长，只留末两段 */
+    public static String shortPath(String path) {
+        if (path == null || path.isEmpty()) return "~";
+        String trimmed = path.replace('\\', '/');
+        String[] parts = trimmed.split("/");
+        if (parts.length <= 2) return trimmed;
+        return "…/" + parts[parts.length - 2] + "/" + parts[parts.length - 1];
+    }
 }

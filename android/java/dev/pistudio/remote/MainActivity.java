@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
     private HomeScreen home;
     private ChatScreen chat;
     private Files files;
+    private Terminal terminal;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<Data.Pane> panes = new ArrayList<>();
@@ -171,6 +172,11 @@ public class MainActivity extends Activity {
             public void onFiles() {
                 showFiles();
             }
+
+            @Override
+            public void onTerminal() {
+                showTerminal();
+            }
         });
 
         chat = new ChatScreen(this, new ChatScreen.Listener() {
@@ -251,9 +257,18 @@ public class MainActivity extends Activity {
         });
         root.addView(files.view(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        terminal = new Terminal(this, api, new Terminal.Listener() {
+            @Override
+            public void onBack() {
+                showHome();
+            }
+        });
+        root.addView(terminal.view(), new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         chat.view().setVisibility(View.GONE);
         connect.view().setVisibility(View.GONE);
         files.view().setVisibility(View.GONE);
+        terminal.view().setVisibility(View.GONE);
 
         home.setDevice(api.deviceName(), api.hostLabel());
         home.setConnected(false);
@@ -299,6 +314,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         eventsRunning = false;
+        terminal.onHide();
         stopTicker();
         handler.removeCallbacksAndMessages(null);
         connect.dispose();
@@ -309,6 +325,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (terminal.view().getVisibility() == View.VISIBLE) {
+            if (terminal.back()) return;
+            showHome();
+            return;
+        }
         if (files.view().getVisibility() == View.VISIBLE) {
             if (files.back()) return;
             showHome();
@@ -336,6 +357,8 @@ public class MainActivity extends Activity {
     // ---- 页面切换 ----
 
     private void showFiles() {
+        terminal.onHide();
+        terminal.view().setVisibility(View.GONE);
         chat.view().setVisibility(View.GONE);
         connect.view().setVisibility(View.GONE);
         home.view().setVisibility(View.GONE);
@@ -343,17 +366,30 @@ public class MainActivity extends Activity {
         if (files.currentDir().isEmpty()) files.load("");
     }
 
-    private void showHome() {
-        home.setCertPinned(api.hasPin());
+    private void showTerminal() {
         chat.view().setVisibility(View.GONE);
         connect.view().setVisibility(View.GONE);
         files.view().setVisibility(View.GONE);
+        home.view().setVisibility(View.GONE);
+        terminal.view().setVisibility(View.VISIBLE);
+        terminal.onShow();
+    }
+
+    private void showHome() {
+        home.setCertPinned(api.hasPin());
+        terminal.onHide();
+        chat.view().setVisibility(View.GONE);
+        connect.view().setVisibility(View.GONE);
+        files.view().setVisibility(View.GONE);
+        terminal.view().setVisibility(View.GONE);
         home.view().setVisibility(View.VISIBLE);
         connectFromHome = false;
     }
 
     private void showConnect(String message) {
         connectFromHome = api.hasSession();
+        terminal.onHide();
+        terminal.view().setVisibility(View.GONE);
         chat.dismissDialogs();
         chat.view().setVisibility(View.GONE);
         home.view().setVisibility(View.GONE);
@@ -372,6 +408,8 @@ public class MainActivity extends Activity {
             pane.title = "新对话";
         }
         chat.open(pane);
+        terminal.onHide();
+        terminal.view().setVisibility(View.GONE);
         home.view().setVisibility(View.GONE);
         connect.view().setVisibility(View.GONE);
         chat.view().setVisibility(View.VISIBLE);
@@ -844,6 +882,10 @@ public class MainActivity extends Activity {
                     JSONObject device = state.optJSONObject("device");
                     final String name = device == null ? api.deviceName()
                             : device.optString("name", api.deviceName());
+                    JSONObject perms = state.optJSONObject("permissions");
+                    final boolean canManage = perms == null || perms.optBoolean("manage", true);
+                    final boolean canFiles = perms != null && perms.optBoolean("files", false);
+                    final boolean canTerminal = perms != null && perms.optBoolean("terminal", false);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
@@ -857,6 +899,7 @@ public class MainActivity extends Activity {
                             panes.addAll(list);
                             home.setConnected(true);
                             home.setDevice(name, api.hostLabel());
+                            home.setPermissions(canManage, canFiles, canTerminal);
                             home.setPanes(panes);
                             if (chat.paneId() != null) {
                                 Data.Pane current = findPane(chat.paneId());

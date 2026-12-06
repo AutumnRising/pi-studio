@@ -20,6 +20,7 @@ import type {
 } from '@shared/types'
 import mobileHtml from './mobile.html?raw'
 import { imageMime } from './images'
+import type { TerminalState } from './terminal'
 
 const COOKIE = 'pi_remote'
 const MAX_JSON_BODY = 256 * 1024
@@ -124,6 +125,12 @@ export interface RemoteBackend {
   deleteEntry(path: string): Promise<void>
   downloadInfo(path: string): Promise<{ file: string; name: string; mime: string; size: number }>
   saveUpload(dir: string, name: string, data: Buffer): Promise<RemoteFileEntry>
+
+  // —— 第三批：执行面（终端） ——
+  terminalState(since?: number): Promise<TerminalState>
+  terminalRun(line: string): Promise<TerminalState>
+  terminalStop(): Promise<TerminalState>
+  terminalClear(): void
 
   touch(deviceId: string): Promise<void>
 }
@@ -294,6 +301,8 @@ export class RemoteServer {
   private manageHits = new Map<string, { count: number; resetAt: number }>()
   /** 文件面：翻目录会连续触发，给得比管理面宽一些，但仍要防脚本狂刷 */
   private fileHits = new Map<string, { count: number; resetAt: number }>()
+  /** 终端面：手机端 800ms 轮询一次，按分钟给额度 */
+  private termHits = new Map<string, { count: number; resetAt: number }>()
 
   constructor(private backend: RemoteBackend) {}
 
@@ -384,6 +393,15 @@ export class RemoteServer {
     const header = req.headers.authorization
     if (header?.startsWith('Bearer ')) return header.slice(7).trim()
     return parseCookies(req.headers.cookie)[COOKIE] ?? ''
+  }
+
+  /** 手机端被授予的权限：随状态一起下发，让「我的」页能显示并锁掉没开的入口 */
+  private granted(): { manage: boolean; files: boolean; terminal: boolean } {
+    return {
+      manage: this.backend.can('manage'),
+      files: this.backend.can('files'),
+      terminal: this.backend.can('terminal')
+    }
   }
 
   private secure(req: IncomingMessage): boolean {
@@ -600,6 +618,7 @@ export class RemoteServer {
       sendJson(res, 200, {
         device: { id: device.id, name: device.name },
         panes: this.backend.panes(),
+        permissions: this.granted(),
         serverTime: Date.now()
       })
       return
@@ -822,6 +841,50 @@ export class RemoteServer {
       return
     }
 
+    // ——— 第三批：执行面。终端权限默认关，只能在电脑上打开 ———
+    if (path === '/api/terminal' || path.startsWith('/api/terminal/')) {
+      if (!this.backend.can('terminal')) {
+        sendJson(res, 403, { error: '手机没有终端权限：请在电脑上打开 设置 → 手机接入 → 手机权限' })
+        return
+      }
+      if (this.limited(this.termHits, device.id, 240, 60_000)) {
+        sendJson(res, 429, { error: '终端请求过于频繁，请稍后再试' })
+        return
+      }
+      try {
+        if (path === '/api/terminal' && req.method === 'GET') {
+          const since = Number(url.searchParams.get('since'))
+          sendJson(res, 200, await this.backend.terminalState(Number.isFinite(since) ? since : undefined))
+          return
+        }
+        if (req.method === 'POST') {
+          const body = await readBody(req).catch(() => ({}) as Record<string, unknown>)
+          if (path === '/api/terminal/run') {
+            const line = String(body.line ?? '')
+            if (line.length > 4000) {
+              sendJson(res, 400, { error: '命令太长' })
+              return
+            }
+            sendJson(res, 200, await this.backend.terminalRun(line))
+            return
+          }
+          if (path === '/api/terminal/stop') {
+            sendJson(res, 200, await this.backend.terminalStop())
+            return
+          }
+          if (path === '/api/terminal/clear') {
+            this.backend.terminalClear()
+            sendJson(res, 200, await this.backend.terminalState())
+            return
+          }
+        }
+        sendJson(res, 404, { error: '不支持的终端操作' })
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : '终端操作失败' })
+      }
+      return
+    }
+
     if (path === '/api/open' && req.method === 'POST') {
       if (this.limited(this.openHits, device.id, 20, 60_000)) {
         sendJson(res, 429, { error: '操作过于频繁，请稍后再试' })
@@ -871,7 +934,13 @@ export class RemoteServer {
       })
       // 先垫一段注释，逼着隧道/中间层立即把响应头发出去，否则部分链路会攒够缓冲才回传
       res.write(`: ${' '.repeat(8192)}\n\n`)
-      res.write(`retry: 3000\n\nevent: hello\ndata: ${JSON.stringify({ device, panes: this.backend.panes() })}\n\n`)
+      res.write(
+        `retry: 3000\n\nevent: hello\ndata: ${JSON.stringify({
+          device,
+          panes: this.backend.panes(),
+          permissions: this.granted()
+        })}\n\n`
+      )
       const client: Client = { res, deviceId: device.id }
       this.clients.add(client)
       req.on('close', () => this.clients.delete(client))

@@ -44,9 +44,9 @@ public class Api {
     public static final String KEY_BASE = "base_url";
     public static final String KEY_TOKEN = "token";
     public static final String KEY_CLIENT = "client_id";
-    public static final String APP_VERSION = "2.0.6";
+    public static final String APP_VERSION = "2.0.8";
     /** 与 AndroidManifest 的 versionCode 保持一致；「检查更新」靠它判断服务器上的包是不是更新 */
-    public static final int APP_VERSION_CODE = 8;
+    public static final int APP_VERSION_CODE = 10;
 
     private static final int CONNECT_TIMEOUT = 15_000;
     private static final int READ_TIMEOUT = 30_000;
@@ -784,6 +784,32 @@ public class Api {
         } catch (Exception error) {
             throw new Failure(0, "操作失败：" + error.getMessage());
         }
+    }
+
+    /** 终端状态：带 since 就只要增量，不带就取最近一段完整输出 */
+    public Data.TermState terminal(Integer since) throws Failure {
+        String path = since == null ? "/api/terminal" : "/api/terminal?since=" + since;
+        return Data.termState(parse(exec("GET", path, null, 20_000)));
+    }
+
+    public Data.TermState terminalRun(String line) throws Failure {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("line", line);
+            return Data.termState(parse(exec("POST", "/api/terminal/run", body.toString(), 25_000)));
+        } catch (Failure failure) {
+            throw failure;
+        } catch (Exception error) {
+            throw new Failure(0, "发送命令失败：" + error.getMessage());
+        }
+    }
+
+    public Data.TermState terminalStop() throws Failure {
+        return Data.termState(parse(exec("POST", "/api/terminal/stop", "{}", 20_000)));
+    }
+
+    public void terminalClear() throws Failure {
+        exec("POST", "/api/terminal/clear", "{}", 15_000);
     }
 
     public String open(String file, String cwd, String title) throws Failure {

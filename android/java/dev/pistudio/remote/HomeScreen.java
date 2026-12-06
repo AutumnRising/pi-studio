@@ -55,6 +55,9 @@ public class HomeScreen {
 
         /** 「我的 → 文件」：翻项目目录、看改文件 */
         void onFiles();
+
+        /** 「我的 → 终端」：在电脑上敲命令 */
+        void onTerminal();
     }
 
     private static final int TAB_PANES = 0;
@@ -88,6 +91,10 @@ public class HomeScreen {
     private boolean connected;
     private String deviceName = "";
     private String host = "";
+    /** 电脑端授予这台手机的权限：没开的入口在「我的」页里置灰，点了只提示，不进去 */
+    private boolean permManage = true;
+    private boolean permFiles;
+    private boolean permTerminal;
 
     public HomeScreen(Activity activity, Listener listener) {
         this.activity = activity;
@@ -264,6 +271,15 @@ public class HomeScreen {
 
     public void setCertPinned(boolean value) {
         certPinned = value;
+    }
+
+    /** 权限随每轮 /api/state 下发；变了才重画「我的」页，避免闪烁 */
+    public void setPermissions(boolean manage, boolean files, boolean terminal) {
+        if (permManage == manage && permFiles == files && permTerminal == terminal) return;
+        permManage = manage;
+        permFiles = files;
+        permTerminal = terminal;
+        if (tab == TAB_ME) selectTab(TAB_ME);
     }
 
     public void setConnected(boolean value) {
@@ -640,21 +656,37 @@ public class HomeScreen {
         body.addView(sectionTitle("管理"));
         LinearLayout manage = Ui.column(activity);
         manage.setBackground(Ui.solid(Ui.SURFACE, Ui.dpf(activity, 17)));
-        manage.addView(actionRow("技能 / 插件 / MCP", "查看并逐项开关电脑上的能力", R.drawable.ic_check,
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View view) {
-                        listener.onCapabilities();
-                    }
-                }));
+        manage.addView(infoRow("手机权限", permissionSummary()));
         manage.addView(Ui.line(activity));
-        manage.addView(actionRow("文件", "翻项目目录、看改文件、上传下载", R.drawable.ic_folder,
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View view) {
-                        listener.onFiles();
-                    }
-                }));
+        manage.addView(permManage
+                ? actionRow("技能 / 插件 / MCP", "查看并逐项开关电脑上的能力", R.drawable.ic_check,
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View view) {
+                                listener.onCapabilities();
+                            }
+                        })
+                : lockedRow("技能 / 插件 / MCP", "需要电脑端打开「管理」权限", R.drawable.ic_check));
+        manage.addView(Ui.line(activity));
+        manage.addView(permFiles
+                ? actionRow("文件", "翻项目目录、看改文件、上传下载", R.drawable.ic_folder,
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View view) {
+                                listener.onFiles();
+                            }
+                        })
+                : lockedRow("文件", "需要电脑端打开「文件」权限", R.drawable.ic_folder));
+        manage.addView(Ui.line(activity));
+        manage.addView(permTerminal
+                ? actionRow("终端", "在电脑上敲命令、看实时输出", R.drawable.ic_terminal,
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View view) {
+                                listener.onTerminal();
+                            }
+                        })
+                : lockedRow("终端", "需要电脑端打开「终端」权限", R.drawable.ic_terminal));
         manage.addView(Ui.line(activity));
         manage.addView(actionRow("用量", "最近 7 天的 token 与花费", R.drawable.ic_refresh,
                 new View.OnClickListener() {
@@ -664,13 +696,15 @@ public class HomeScreen {
                     }
                 }));
         manage.addView(Ui.line(activity));
-        manage.addView(actionRow("设置", "主题、发送键、思考与工具显示", R.drawable.ic_more,
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View view) {
-                        listener.onSettings();
-                    }
-                }));
+        manage.addView(permManage
+                ? actionRow("设置", "主题、发送键、思考与工具显示", R.drawable.ic_more,
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View view) {
+                                listener.onSettings();
+                            }
+                        })
+                : lockedRow("设置", "需要电脑端打开「管理」权限", R.drawable.ic_more));
         body.addView(manage);
 
         body.addView(sectionTitle("关于"));
@@ -723,6 +757,47 @@ public class HomeScreen {
         TextView view = Ui.text(activity, text, 12f, Ui.INK2, true);
         Ui.m(activity, view, 6, 22, 0, 8);
         return view;
+    }
+
+    /** 「管理 · 文件 · 终端」这样的权限摘要；一项没开也要说清楚，免得用户以为是版本问题 */
+    private String permissionSummary() {
+        List<String> parts = new ArrayList<>();
+        if (permManage) parts.add("管理");
+        if (permFiles) parts.add("文件");
+        if (permTerminal) parts.add("终端");
+        if (parts.isEmpty()) return "仅对话";
+        return join(parts, " · ");
+    }
+
+    private View lockedRow(String title, String subtitle, int iconRes) {
+        LinearLayout row = Ui.row(activity);
+        row.setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 14));
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                Ui.toast(activity, "在电脑上打开：设置 → 手机接入 → 手机权限");
+            }
+        });
+        row.setClickable(true);
+        row.setBackground(Ui.pressable(Ui.solid(0x00000000, 0), 0x0A000000));
+        ImageView icon = Ui.icon(activity, iconRes, 19, Ui.INK3);
+        row.addView(icon);
+
+        LinearLayout texts = Ui.column(activity);
+        TextView name = Ui.text(activity, title, 14f, Ui.INK3, false);
+        texts.addView(name);
+        TextView sub = Ui.text(activity, subtitle, 11.5f, Ui.INK3, false);
+        Ui.m(activity, sub, 0, 3, 0, 0);
+        texts.addView(sub);
+        LinearLayout.LayoutParams params = Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        params.leftMargin = Ui.dp(activity, 12);
+        row.addView(texts, params);
+
+        TextView badge = Ui.text(activity, "未授权", 10.5f, Ui.INK3, true);
+        badge.setBackground(Ui.solid(Ui.SURFACE2, Ui.dpf(activity, 8)));
+        badge.setPadding(Ui.dp(activity, 7), Ui.dp(activity, 3), Ui.dp(activity, 7), Ui.dp(activity, 3));
+        row.addView(badge);
+        return row;
     }
 
     private View actionRow(String title, String subtitle, int iconRes, View.OnClickListener click) {
