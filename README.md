@@ -214,8 +214,8 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 
 | 产物 | 说明 |
 | --- | --- |
-| `dist/Pi-Studio-Setup-0.1.7.exe` | NSIS 安装器：可选安装目录、桌面与开始菜单快捷方式、自带卸载程序 |
-| `dist/Pi-Studio-Portable-0.1.7.exe` | 单文件免安装版，双击即用，不写注册表 |
+| `dist/Pi-Studio-Setup-0.1.11.exe` | NSIS 安装器：可选安装目录、桌面与开始菜单快捷方式、自带卸载程序 |
+| `dist/Pi-Studio-Portable-0.1.11.exe` | 单文件免安装版，双击即用，不写注册表 |
 
 几个必须知道的点：
 
@@ -227,10 +227,10 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 - **手机端 APK**：`resources/pi-studio-remote.apk` 由 `npm run android` 生成，已入库（约 354 KB），CI 才能打出带「下载手机 App」入口的安装包。重新构建会改写这个文件，提交时留意 diff。`android/keystore/` 是签名密钥，**不进仓库**，换机器构建前要先拷回去。
 - 目前只出 Windows x64（`electronLanguages` 裁到 `zh-CN` / `en-US`）；macOS / Linux 需在对应系统上执行 `electron-builder --mac` / `--linux`。
 
-对外发布只需推标签，构建与发 Release 都在 CI 完成：
+对外发布只需推标签，构建与发 Release 都在 CI 完成；若仓库里有 `docs/release-notes/<标签>.md`，用它当 Release 说明，否则用 GitHub 自动生成的说明：
 
 ```bash
-git tag v0.1.4
+git tag v0.1.11
 git push origin --tags
 ```
 
