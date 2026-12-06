@@ -110,6 +110,66 @@ public final class Admin {
                 .show();
     }
 
+    /** 「打开的对话」长按菜单：改名 / 关闭窗口 / 删除会话。没有会话文件（还没落盘的新对话）就只给关闭 */
+    public static void paneMenu(
+            final Activity activity,
+            final Api api,
+            final Data.Pane pane,
+            final Refresh refresh) {
+        if (activity.isFinishing()) return;
+        final boolean hasSession = pane.sessionFile != null && !pane.sessionFile.isEmpty();
+        final List<String> items = new ArrayList<>();
+        if (hasSession) items.add("重命名");
+        items.add("关闭窗口");
+        if (hasSession) items.add("删除会话");
+
+        new AlertDialog.Builder(activity)
+                .setTitle(pane.title)
+                .setItems(items.toArray(new String[0]), (dialog, which) -> {
+                    String action = items.get(which);
+                    if ("重命名".equals(action)) {
+                        Data.Session target = new Data.Session();
+                        target.file = pane.sessionFile;
+                        target.title = pane.title;
+                        rename(activity, api, target, pane.id, refresh);
+                    } else if ("关闭窗口".equals(action)) {
+                        confirmClose(activity, api, pane, refresh);
+                    } else {
+                        Data.Session target = new Data.Session();
+                        target.file = pane.sessionFile;
+                        target.title = pane.title;
+                        confirmDeleteOpen(activity, api, pane, target, refresh);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static void confirmClose(
+            final Activity activity,
+            final Api api,
+            final Data.Pane pane,
+            final Refresh refresh) {
+        String extra = pane.streaming ? "它正在生成，关掉会先停掉这一轮。\n\n" : "";
+        final AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle("关闭这个对话？")
+                .setMessage("电脑上会关掉「" + pane.title + "」的窗口。\n\n" + extra
+                        + "只是关窗口，不会删记录 —— 之后在「历史」里还能重新打开。")
+                .setPositiveButton("关闭窗口", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.setOnShowListener(ignored -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                dialog.dismiss();
+                inBackground(activity, () -> api.closePane(pane.id), () -> {
+                    Ui.toast(activity, "已在电脑上关闭");
+                    if (refresh != null) refresh.onRefresh();
+                });
+            });
+        });
+        dialog.show();
+    }
+
     private static void rename(
             final Activity activity,
             final Api api,
@@ -148,6 +208,39 @@ public final class Admin {
                 });
             });
             input.requestFocus();
+        });
+        dialog.show();
+    }
+
+    /** 删一个正开着的对话：先在电脑上关窗（否则 pi 还在往这个文件里写），再把记录移进回收站 */
+    private static void confirmDeleteOpen(
+            final Activity activity,
+            final Api api,
+            final Data.Pane pane,
+            final Data.Session session,
+            final Refresh refresh) {
+        final AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle("删除会话？")
+                .setMessage("「" + session.title + "」会先在电脑上关掉，然后记录移进回收站，之后不能再打开。")
+                .setPositiveButton("删除", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.setOnShowListener(ignored -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(Ui.DANGER);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                dialog.dismiss();
+                inBackground(activity, () -> {
+                    try {
+                        api.closePane(pane.id);
+                    } catch (Api.Failure failure) {
+                        // 窗口可能已经被关掉了，这不影响删记录
+                    }
+                    api.deleteSession(session.file);
+                }, () -> {
+                    Ui.toast(activity, "已删除");
+                    if (refresh != null) refresh.onRefresh();
+                });
+            });
         });
         dialog.show();
     }

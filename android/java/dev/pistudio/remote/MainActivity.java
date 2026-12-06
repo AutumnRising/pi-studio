@@ -144,6 +144,11 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPaneMenu(Data.Pane pane) {
+                paneMenu(pane);
+            }
+
+            @Override
             public void onUsage() {
                 Admin.usage(MainActivity.this, api);
             }
@@ -846,6 +851,17 @@ public class MainActivity extends Activity {
         Admin.sessionMenu(this, api, session, target, new Admin.Refresh() {
             @Override
             public void onRefresh() {
+                refreshAll();
+            }
+        });
+    }
+
+    /** 长按打开的对话：改名 / 关闭窗口 / 删除会话。关掉后如果停在这一页，退回列表 */
+    private void paneMenu(Data.Pane pane) {
+        Admin.paneMenu(this, api, pane, new Admin.Refresh() {
+            @Override
+            public void onRefresh() {
+                if (chat.paneId() != null && findPane(chat.paneId()) == null) closeChat();
                 refreshAll();
             }
         });

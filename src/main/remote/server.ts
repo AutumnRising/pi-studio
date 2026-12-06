@@ -16,6 +16,7 @@ import type {
   RemoteFileContent,
   RemoteFileEntry,
   RemoteFileList,
+  RemoteUiResult,
   PiRecord
 } from '@shared/types'
 import mobileHtml from './mobile.html?raw'
@@ -41,6 +42,7 @@ const MANAGE_ROUTES = new Set([
   '/api/session/rename',
   '/api/session/delete',
   '/api/session/fork',
+  '/api/pane/close',
   '/api/pane-model',
   '/api/capability',
   '/api/settings'
@@ -66,6 +68,8 @@ export interface RemoteBackend {
   openSession(input: { file: string; cwd: string; title?: string }): Promise<string>
   /** 在指定项目里新建对话，返回桌面端 paneId */
   newSession(projectId: string): Promise<string>
+  /** 关掉桌面端一个打开中的对话（只关窗口，不动会话记录） */
+  closePane(paneId: string): Promise<RemoteUiResult>
   messages(paneId: string): Promise<RemoteMessage[]>
   live(paneId: string): { text: string; thinking: string; tools: { id: string; name: string }[]; streaming: boolean }
   /**
@@ -706,6 +710,20 @@ export class RemoteServer {
             return
           }
           await this.backend.deleteSession(file)
+          sendJson(res, 200, { ok: true })
+          return
+        }
+        if (path === '/api/pane/close') {
+          const paneId = String(body.paneId ?? '').trim()
+          if (!paneId) {
+            sendJson(res, 400, { error: '缺少对话 id' })
+            return
+          }
+          const result = await this.backend.closePane(paneId)
+          if (!result.ok) {
+            sendJson(res, 409, { error: result.error || '电脑上没有关掉这个对话' })
+            return
+          }
           sendJson(res, 200, { ok: true })
           return
         }

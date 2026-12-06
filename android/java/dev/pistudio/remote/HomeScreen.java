@@ -44,6 +44,9 @@ public class HomeScreen {
         /** 长按历史会话：改名 / 删除 */
         void onSessionMenu(Data.Session session);
 
+        /** 长按「打开的对话」：改名 / 关闭窗口 / 删除会话 */
+        void onPaneMenu(Data.Pane pane);
+
         /** 「我的 → 用量」 */
         void onUsage();
 
@@ -370,6 +373,9 @@ public class HomeScreen {
             empty.addView(line2);
             panesList.addView(empty, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         } else {
+            TextView hint = Ui.text(activity, "长按对话可以改名、关闭窗口或删除会话", 11.5f, Ui.INK3, false);
+            Ui.m(activity, hint, 4, 0, 4, 8);
+            panesList.addView(hint);
             for (final Data.Pane pane : panes) {
                 panesList.addView(paneCard(pane));
             }
@@ -404,6 +410,13 @@ public class HomeScreen {
             @Override
             public void onClick(View view) {
                 listener.onOpenPane(pane.id);
+            }
+        });
+        card.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View view) {
+                listener.onPaneMenu(pane);
+                return true;
             }
         });
 

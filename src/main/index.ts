@@ -942,7 +942,8 @@ async function main(): Promise<void> {
       })),
     listSessions: () => listSessions(),
     openSession: (input) => requestRenderer({ action: 'open-session', ...input }),
-    newSession: (projectId) => requestRenderer({ action: 'new-session', projectId })
+    newSession: (projectId) => requestRenderer({ action: 'new-session', projectId }),
+    closePane: (paneId) => requestRenderer({ action: 'close-pane', paneId }, 20_000)
   })
   void remoteManager.init()
   terminalManager = new TerminalManager(() => mainWindow?.webContents ?? null)

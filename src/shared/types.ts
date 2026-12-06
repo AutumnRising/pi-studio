@@ -625,11 +625,13 @@ export interface RemoteLibrary {
  */
 export interface RemoteUiAction {
   id: string
-  action: 'open-session' | 'new-session'
+  action: 'open-session' | 'new-session' | 'close-pane'
   cwd?: string
   file?: string
   title?: string
   projectId?: string
+  /** close-pane：要关掉的桌面端对话 */
+  paneId?: string
 }
 
 export interface RemoteUiResult {

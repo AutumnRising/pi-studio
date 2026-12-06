@@ -102,6 +102,16 @@ export function App(): React.JSX.Element {
         if (project.archived) await useApp.getState().archiveProject(project.id, false)
         return finish(await useApp.getState().newChat(project.path))
       }
+      if (action.action === 'close-pane') {
+        const paneId = action.paneId
+        if (!paneId) return { ok: false, error: '缺少对话 id' }
+        if (!useApp.getState().panes.some((item) => item.id === paneId)) {
+          // 已经关掉了：当作成功，手机端只是列表还没刷新
+          return { ok: true, paneId }
+        }
+        await useApp.getState().closePane(paneId)
+        return { ok: true, paneId }
+      }
       return { ok: false, error: '不支持的操作' }
     })
   }, [])

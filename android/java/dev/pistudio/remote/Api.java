@@ -44,9 +44,9 @@ public class Api {
     public static final String KEY_BASE = "base_url";
     public static final String KEY_TOKEN = "token";
     public static final String KEY_CLIENT = "client_id";
-    public static final String APP_VERSION = "2.0.9";
+    public static final String APP_VERSION = "2.1.0";
     /** 与 AndroidManifest 的 versionCode 保持一致；「检查更新」靠它判断服务器上的包是不是更新 */
-    public static final int APP_VERSION_CODE = 11;
+    public static final int APP_VERSION_CODE = 12;
 
     private static final int CONNECT_TIMEOUT = 15_000;
     private static final int READ_TIMEOUT = 30_000;
@@ -623,6 +623,19 @@ public class Api {
             throw failure;
         } catch (Exception error) {
             throw new Failure(0, "删除失败：" + error.getMessage());
+        }
+    }
+
+    /** 让电脑关掉一个打开中的对话：只关窗口，会话记录还在 */
+    public void closePane(String paneId) throws Failure {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("paneId", paneId);
+            exec("POST", "/api/pane/close", body.toString(), 20_000);
+        } catch (Failure failure) {
+            throw failure;
+        } catch (Exception error) {
+            throw new Failure(0, "关闭失败：" + error.getMessage());
         }
     }
 

@@ -123,6 +123,8 @@ interface RemoteDeps {
   openSession: (input: { file: string; cwd: string; title?: string }) => Promise<RemoteUiResult>
   /** 请桌面渲染进程在指定项目里新建对话，返回 paneId */
   newSession: (projectId: string) => Promise<RemoteUiResult>
+  /** 请桌面渲染进程关掉一个打开中的对话 */
+  closePane: (paneId: string) => Promise<RemoteUiResult>
 }
 
 interface LiveState {
@@ -209,6 +211,7 @@ export class RemoteManager {
       library: () => this.library(),
       openSession: (input) => this.openSession(input),
       newSession: (projectId) => this.newSession(projectId),
+      closePane: (paneId) => this.closePane(paneId),
       messages: (paneId) => this.messages(paneId),
       live: (paneId) => this.liveOf(paneId),
       prompt: (paneId, text, images, options) => this.prompt(paneId, text, images, options),
@@ -357,6 +360,19 @@ export class RemoteManager {
 
   async newSession(projectId: string): Promise<string> {
     return this.runAction(`new:${projectId}`, () => this.deps.newSession(projectId))
+  }
+
+  /** 关掉桌面端一个打开中的对话。只关窗口：会话记录还在电脑的「历史」里，随时能再打开 */
+  async closePane(paneId: string): Promise<RemoteUiResult> {
+    const id = String(paneId ?? '').trim()
+    if (!id) throw new Error('缺少对话 id')
+    const result = await this.deps.closePane(id)
+    if (result.ok) {
+      this.live.delete(id)
+      this.registry.remove(id)
+      this.libraryCache = null
+    }
+    return result
   }
 
   /** 轮询模式下拿当前 pane 的流式片段，SSE 被链路缓冲时手机也能看到进度 */
@@ -937,6 +953,8 @@ export class RemoteManager {
         status: meta.status,
         streaming: meta.streaming,
         model: meta.model,
+        // 手机端拿这个文件去改名 / 删除；漏了它，首页长按就只剩「关闭窗口」
+        sessionFile: meta.sessionFile,
         updatedAt: meta.updatedAt
       }
     })
