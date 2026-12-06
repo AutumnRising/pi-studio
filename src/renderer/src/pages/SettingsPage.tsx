@@ -466,6 +466,57 @@ function RemoteCard(): React.JSX.Element {
             <div className="set-row">
               <div className="label">
                 <div className="t">
+                  <ShieldCheck size={12} /> 手机能做什么
+                </div>
+                <div className="d">
+                  管理面（改会话名、删会话、切模型与思考等级、开关技能、改设置）默认开放；文件与终端属于把机器交出去的能力，
+                  只能在电脑上逐项打开，手机端无法给自己提权。
+                </div>
+              </div>
+              <div className="control" style={{ flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+                <label className="set-toggle-inline">
+                  <span>管理面</span>
+                  <button
+                    className={cn('switch', config.permissions?.manage && 'on')}
+                    disabled={busy}
+                    onClick={() =>
+                      void run(
+                        () =>
+                          window.piStudio.remote.update({
+                            permissions: {
+                              manage: !config.permissions?.manage,
+                              files: !!config.permissions?.files,
+                              terminal: !!config.permissions?.terminal
+                            }
+                          }),
+                        config.permissions?.manage ? '已关闭手机管理权限' : '已开启手机管理权限'
+                      )
+                    }
+                    aria-label="手机管理权限"
+                  />
+                </label>
+                <label className="set-toggle-inline">
+                  <span>文件（下一批）</span>
+                  <button
+                    className={cn('switch', config.permissions?.files && 'on')}
+                    disabled
+                    aria-label="手机文件权限"
+                  />
+                </label>
+                <label className="set-toggle-inline">
+                  <span>终端（下一批）</span>
+                  <button
+                    className={cn('switch', config.permissions?.terminal && 'on')}
+                    disabled
+                    aria-label="手机终端权限"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="set-row">
+              <div className="label">
+                <div className="t">
                   <Link2 size={12} /> 公网通道
                 </div>
                 <div className="d">

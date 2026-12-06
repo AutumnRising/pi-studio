@@ -40,6 +40,18 @@ public class HomeScreen {
 
         /** 「我的 → 关于 → 检查更新」：去电脑端问有没有新的安装包 */
         void onCheckUpdate();
+
+        /** 长按历史会话：改名 / 删除 */
+        void onSessionMenu(Data.Session session);
+
+        /** 「我的 → 用量」 */
+        void onUsage();
+
+        /** 「我的 → 技能与插件」 */
+        void onCapabilities();
+
+        /** 「我的 → 设置」 */
+        void onSettings();
     }
 
     private static final int TAB_PANES = 0;
@@ -507,6 +519,13 @@ public class HomeScreen {
                 listener.onOpenSession(session);
             }
         });
+        row.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View view) {
+                listener.onSessionMenu(session);
+                return true;
+            }
+        });
 
         LinearLayout texts = Ui.column(activity);
         TextView title = Ui.text(activity, session.title, 14.5f, Ui.INK, false);
@@ -614,6 +633,34 @@ public class HomeScreen {
                     }
                 }));
         body.addView(actions);
+
+        body.addView(sectionTitle("管理"));
+        LinearLayout manage = Ui.column(activity);
+        manage.setBackground(Ui.solid(Ui.SURFACE, Ui.dpf(activity, 17)));
+        manage.addView(actionRow("技能 / 插件 / MCP", "查看并逐项开关电脑上的能力", R.drawable.ic_check,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View view) {
+                        listener.onCapabilities();
+                    }
+                }));
+        manage.addView(Ui.line(activity));
+        manage.addView(actionRow("用量", "最近 7 天的 token 与花费", R.drawable.ic_refresh,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View view) {
+                        listener.onUsage();
+                    }
+                }));
+        manage.addView(Ui.line(activity));
+        manage.addView(actionRow("设置", "主题、发送键、思考与工具显示", R.drawable.ic_more,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View view) {
+                        listener.onSettings();
+                    }
+                }));
+        body.addView(manage);
 
         body.addView(sectionTitle("关于"));
         LinearLayout about = Ui.column(activity);

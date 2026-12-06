@@ -63,6 +63,7 @@ export class PaneRegistry {
         status: pane.status,
         streaming: pane.streaming,
         model: pane.model,
+        sessionFile: pane.sessionFile,
         updatedAt: pane.updatedAt
       }))
   }

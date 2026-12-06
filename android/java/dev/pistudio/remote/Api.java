@@ -44,9 +44,9 @@ public class Api {
     public static final String KEY_BASE = "base_url";
     public static final String KEY_TOKEN = "token";
     public static final String KEY_CLIENT = "client_id";
-    public static final String APP_VERSION = "2.0.5";
+    public static final String APP_VERSION = "2.0.6";
     /** 与 AndroidManifest 的 versionCode 保持一致；「检查更新」靠它判断服务器上的包是不是更新 */
-    public static final int APP_VERSION_CODE = 7;
+    public static final int APP_VERSION_CODE = 8;
 
     private static final int CONNECT_TIMEOUT = 15_000;
     private static final int READ_TIMEOUT = 30_000;
@@ -574,6 +574,120 @@ public class Api {
     /** 检查更新：带上本机 versionCode，服务端据此算出 hasUpdate */
     public JSONObject update(int versionCode) throws Failure {
         return parse(exec("GET", "/api/update?code=" + versionCode, null, READ_TIMEOUT));
+    }
+
+    // ---- 管理面（第一批）----
+
+    public JSONObject usage(int days) throws Failure {
+        return parse(exec("GET", "/api/usage?days=" + days, null, READ_TIMEOUT));
+    }
+
+    public JSONObject models() throws Failure {
+        return parse(exec("GET", "/api/models", null, 20_000));
+    }
+
+    public JSONObject capabilities(String projectPath) throws Failure {
+        String query = projectPath == null || projectPath.isEmpty() ? "" : "?projectPath=" + enc(projectPath);
+        return parse(exec("GET", "/api/capabilities" + query, null, 20_000));
+    }
+
+    public JSONObject settings() throws Failure {
+        return parse(exec("GET", "/api/settings", null, READ_TIMEOUT));
+    }
+
+    public JSONObject updateSettings(JSONObject patch) throws Failure {
+        return post("/api/settings", patch, READ_TIMEOUT);
+    }
+
+    /** 改名：带上 paneId 时由 pi 写入 session_info，避免和它同时写同一个会话文件 */
+    public void renameSession(String file, String paneId, String name) throws Failure {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("file", file);
+            body.put("name", name);
+            if (paneId != null && !paneId.isEmpty()) body.put("paneId", paneId);
+            exec("POST", "/api/session/rename", body.toString(), 20_000);
+        } catch (Failure failure) {
+            throw failure;
+        } catch (Exception error) {
+            throw new Failure(0, "改名失败：" + error.getMessage());
+        }
+    }
+
+    public void deleteSession(String file) throws Failure {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("file", file);
+            exec("POST", "/api/session/delete", body.toString(), 20_000);
+        } catch (Failure failure) {
+            throw failure;
+        } catch (Exception error) {
+            throw new Failure(0, "删除失败：" + error.getMessage());
+        }
+    }
+
+    public JSONObject forkSession(String file, String role, long timestamp, String text) throws Failure {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("file", file);
+            body.put("role", role);
+            body.put("timestamp", timestamp);
+            if (text != null && !text.isEmpty()) body.put("text", text);
+        } catch (Exception error) {
+            throw new Failure(0, "分叉参数错误");
+        }
+        return post("/api/session/fork", body, 30_000);
+    }
+
+    public void selectModel(String paneId, String key) throws Failure {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("paneId", paneId);
+            body.put("model", key);
+            exec("POST", "/api/pane-model", body.toString(), 25_000);
+        } catch (Failure failure) {
+            throw failure;
+        } catch (Exception error) {
+            throw new Failure(0, "切换模型失败：" + error.getMessage());
+        }
+    }
+
+    public void selectThinking(String paneId, String level) throws Failure {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("paneId", paneId);
+            body.put("thinking", level);
+            exec("POST", "/api/pane-model", body.toString(), 20_000);
+        } catch (Failure failure) {
+            throw failure;
+        } catch (Exception error) {
+            throw new Failure(0, "切换思考等级失败：" + error.getMessage());
+        }
+    }
+
+    public JSONObject setCapability(String kind, String id, String scope, boolean enabled, String projectPath)
+            throws Failure {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("kind", kind);
+            body.put("id", id);
+            body.put("scope", scope);
+            body.put("enabled", enabled);
+            body.put("projectPath", projectPath == null ? "" : projectPath);
+        } catch (Exception error) {
+            throw new Failure(0, "开关参数错误");
+        }
+        return post("/api/capability", body, 25_000);
+    }
+
+    private JSONObject post(String path, JSONObject body, int timeout) throws Failure {
+        try {
+            return parse(exec("POST", path, body == null ? "{}" : body.toString(), timeout));
+        } catch (Failure failure) {
+            throw failure;
+        } catch (Exception error) {
+            throw new Failure(0, "操作失败：" + error.getMessage());
+        }
     }
 
     public String open(String file, String cwd, String title) throws Failure {

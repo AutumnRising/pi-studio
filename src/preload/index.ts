@@ -122,6 +122,7 @@ const api: WindowApi = {
     onStatus: (cb) => subscribe('remote:status', cb),
     onSakura: (cb) => subscribe('remote:sakura', cb),
     onDownload: (cb) => subscribe('remote:download', cb),
+    onSettings: (cb) => subscribe('app:settings', cb),
     onAction: (handler) => {
       const listener = (_event: Electron.IpcRendererEvent, action: RemoteUiAction): void => {
         Promise.resolve()

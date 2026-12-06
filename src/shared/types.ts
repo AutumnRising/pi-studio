@@ -472,6 +472,20 @@ export interface RemoteConfig {
   sakuraSigninLastTry: number
   /** 最近一次签到的结果文案 */
   sakuraSigninResult: string
+  /**
+   * 手机端能做什么。默认只放开管理面，文件与终端要用户在电脑上显式打开：
+   * 手机丢了相当于把整台机器的执行权一起丢了，所以不默认全开。
+   */
+  permissions: RemotePermissions
+}
+
+export interface RemotePermissions {
+  /** 管理面：会话改名/删除/分叉、切模型与思考等级、技能插件开关、改设置 */
+  manage: boolean
+  /** 项目面：浏览项目目录、读文件、写文件（第二批） */
+  files: boolean
+  /** 执行面：手机上的完整 shell（第三批） */
+  terminal: boolean
 }
 
 export interface SakuraAccount {
@@ -576,6 +590,8 @@ export interface RemotePaneInfo {
   status: string
   streaming: boolean
   model?: string
+  /** 这个对话对应的 pi 会话文件；手机端据此改名/分叉/删除 */
+  sessionFile?: string
   updatedAt: number
 }
 
@@ -635,6 +651,69 @@ export interface RemoteMessage {
   timestamp: number
   usage?: { input: number; output: number; cost: number }
   noteKind?: string
+}
+
+/** 手机端用量页：只要总数与最近几天的点，不下发完整 180 天明细 */
+export interface RemoteUsage {
+  totalTokens: number
+  totalCost: number
+  last7Days: number
+  peak: number
+  points: { date: string; tokens: number; cost: number }[]
+}
+
+/** 一个可选的模型，来自 pi 的 `get_available_models`（只在该会话可用时出现） */
+export interface RemoteModelEntry {
+  /** `provider/modelId`，切换时原样回传 */
+  key: string
+  name: string
+  provider: string
+  reasoning: boolean
+}
+
+/** 每个打开着的会话当前用的模型、可选模型与可用思考等级 */
+export interface RemotePaneModel {
+  paneId: string
+  title: string
+  model: string
+  thinking: string
+  levels: string[]
+  models: RemoteModelEntry[]
+}
+
+export interface RemoteModels {
+  panes: RemotePaneModel[]
+}
+
+export type RemoteCapabilityKind = 'skill' | 'plugin' | 'mcp' | 'tool'
+
+export interface RemoteCapabilityItem {
+  kind: RemoteCapabilityKind
+  id: string
+  name: string
+  detail: string
+  enabled: boolean
+  scope: 'user' | 'project'
+}
+
+export interface RemoteCapabilities {
+  /** 三个分类总开关（关掉后对应能力整体不加载） */
+  categories: { skills: boolean; plugins: boolean; mcp: boolean }
+  items: RemoteCapabilityItem[]
+  projectPath: string
+}
+
+/** 手机端可改的设置项：只开放真正需要远程调整的字段 */
+export interface RemoteSettings {
+  theme: AppSettings['theme']
+  sendKey: AppSettings['sendKey']
+  showThinking: boolean
+  expandTools: boolean
+  /** 技能 / 插件 / MCP 三个分类总开关 */
+  enableSkills: boolean
+  enablePlugins: boolean
+  enableMcp: boolean
+  permissions: RemotePermissions
 }
 
 export interface AppSettings {
@@ -917,6 +996,8 @@ export interface WindowApi {
     onStatus: (cb: (status: RemoteStatus) => void) => () => void
     onSakura: (cb: (panel: SakuraPanel) => void) => () => void
     onDownload: (cb: (state: RemoteDownloadState) => void) => () => void
+    /** 手机端改了设置（主题、发送键等）时，把最新的整份设置推给桌面渲染层，立即生效 */
+    onSettings: (cb: (settings: AppSettings) => void) => () => void
     /** 手机端请求打开会话/新建对话时，由渲染进程执行并回传结果 */
     onAction: (handler: (action: RemoteUiAction) => Promise<Omit<RemoteUiResult, 'id'>>) => () => void
   }

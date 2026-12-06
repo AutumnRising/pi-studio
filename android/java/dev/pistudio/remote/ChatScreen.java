@@ -1,6 +1,7 @@
 package dev.pistudio.remote;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -49,6 +50,12 @@ public class ChatScreen {
         void onOpenLink(String url);
 
         void onUiResponse(Data.UiReq request, Boolean confirmed, Boolean cancelled, String value);
+
+        /** 右上角「⋯ → 模型与思考等级」：切当前对话用的模型与档位 */
+        void onModels();
+
+        /** 长按某条消息「从这里分叉」：以它为界复制出新会话，原会话不动 */
+        void onFork(Data.Msg message);
     }
 
     private static final int TYPE_USER = 0;
@@ -532,11 +539,14 @@ public class ChatScreen {
         LinearLayout card = Ui.column(activity);
         card.setBackground(Ui.solid(Ui.SURFACE, Ui.dpf(activity, 14)));
         card.setPadding(Ui.dp(activity, 4), Ui.dp(activity, 4), Ui.dp(activity, 4), Ui.dp(activity, 4));
+        // 点完菜单项要主动收起弹层，否则它会一直盖在后面打开的对话框下面
+        final PopupWindow[] holder = new PopupWindow[1];
         // 生成中禁止重新加载，只留中止；空闲时反过来，避免出现点了没反应的菜单项
         if (streaming || sending) {
             card.addView(menuItem("中止生成", new View.OnClickListener() {
                 @Override
                 public void onClick(View view) {
+                    if (holder[0] != null) holder[0].dismiss();
                     listener.onAbort();
                 }
             }));
@@ -544,13 +554,23 @@ public class ChatScreen {
             card.addView(menuItem("重新加载对话", new View.OnClickListener() {
                 @Override
                 public void onClick(View view) {
+                    if (holder[0] != null) holder[0].dismiss();
                     listener.onReload();
                 }
             }));
         }
 
+        card.addView(menuItem("模型与思考等级", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                if (holder[0] != null) holder[0].dismiss();
+                listener.onModels();
+            }
+        }));
+
         final PopupWindow popup = new PopupWindow(card, Ui.dp(activity, 172),
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        holder[0] = popup;
         popup.setBackgroundDrawable(new ColorDrawable(0x00000000));
         popup.setOutsideTouchable(true);
         popup.setElevation(Ui.dpf(activity, 8));
@@ -877,7 +897,8 @@ public class ChatScreen {
         } else {
             holder.body.setVisibility(View.VISIBLE);
             holder.body.setText(renderMessage(message));
-            holder.body.setOnLongClickListener(copyListener(message.text));
+            holder.body.setOnLongClickListener(copyListener(message, message.text));
+            holder.bubble.setOnLongClickListener(copyListener(message, message.text));
         }
         if (localUris != null) {
             bindLocalImages(holder, localUris);
@@ -1046,7 +1067,9 @@ public class ChatScreen {
                 holder.body.setText(renderLiveText(text));
             } else {
                 holder.body.setText(renderMessage(message));
-                holder.body.setOnLongClickListener(copyListener(text));
+                holder.body.setOnLongClickListener(copyListener(isLive ? null : message, text));
+                // 正文只有几个字时命中面积太小，整张卡片一起接管长按
+                holder.card.setOnLongClickListener(copyListener(isLive ? null : message, text));
             }
 
         } else {
@@ -1136,19 +1159,35 @@ public class ChatScreen {
         return withCaret;
     }
 
-    private View.OnLongClickListener copyListener(final String text) {
+    private View.OnLongClickListener copyListener(final Data.Msg message, final String text) {
         return new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View view) {
                 if (text == null || text.isEmpty()) return false;
-                ClipboardManager manager = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                if (manager != null) {
-                    manager.setPrimaryClip(ClipData.newPlainText("Pi Studio", text));
-                    Ui.toast(activity, "已复制这条消息");
+                boolean canFork = message != null && !"note".equals(message.role);
+                if (!canFork) {
+                    copy(text);
+                    return true;
                 }
+                new AlertDialog.Builder(activity)
+                        .setTitle("这条消息")
+                        .setItems(new String[]{"复制", "从这里分叉出新会话"}, (dialog, which) -> {
+                            if (which == 0) copy(text);
+                            else listener.onFork(message);
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
                 return true;
             }
         };
+    }
+
+    private void copy(String text) {
+        ClipboardManager manager = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (manager != null) {
+            manager.setPrimaryClip(ClipData.newPlainText("Pi Studio", text));
+            Ui.toast(activity, "已复制这条消息");
+        }
     }
 
     private static String join(List<String> parts, String separator) {

@@ -133,6 +133,36 @@ public class MainActivity extends Activity {
             public void onCheckUpdate() {
                 checkUpdate();
             }
+
+            @Override
+            public void onSessionMenu(Data.Session session) {
+                sessionMenu(session);
+            }
+
+            @Override
+            public void onUsage() {
+                Admin.usage(MainActivity.this, api);
+            }
+
+            @Override
+            public void onCapabilities() {
+                Admin.capabilities(MainActivity.this, api, activeProjectPath(), new Admin.Refresh() {
+                    @Override
+                    public void onRefresh() {
+                        refreshAll();
+                    }
+                });
+            }
+
+            @Override
+            public void onSettings() {
+                Admin.settings(MainActivity.this, api, new Admin.Refresh() {
+                    @Override
+                    public void onRefresh() {
+                        refreshAll();
+                    }
+                });
+            }
         });
 
         chat = new ChatScreen(this, new ChatScreen.Listener() {
@@ -174,6 +204,23 @@ public class MainActivity extends Activity {
             @Override
             public void onUiResponse(Data.UiReq request, Boolean confirmed, Boolean cancelled, String value) {
                 respondUi(request, confirmed, cancelled, value);
+            }
+
+            @Override
+            public void onModels() {
+                final String paneId = chat.paneId();
+                if (paneId == null) return;
+                Admin.models(MainActivity.this, api, paneId, new Admin.Refresh() {
+                    @Override
+                    public void onRefresh() {
+                        refreshAll();
+                    }
+                });
+            }
+
+            @Override
+            public void onFork(Data.Msg message) {
+                forkFrom(message);
             }
         });
 
@@ -634,6 +681,113 @@ public class MainActivity extends Activity {
     }
 
     // ---- 同步 ----
+
+    /** 长按消息分叉：拿当前对话的会话文件，让电脑端复制出新的一条 */
+    private void forkFrom(Data.Msg message) {
+        final String paneId = chat.paneId();
+        if (paneId == null) return;
+        Data.Pane pane = findPane(paneId);
+        final String file = pane == null ? null : pane.sessionFile;
+        if (file == null || file.isEmpty()) {
+            Ui.toast(this, "这个对话还没有落盘的会话文件，先聊一轮再分叉");
+            return;
+        }
+        final String cwd = pane == null ? "" : pane.projectPath;
+        final String role = "assistant".equals(message.role) ? "assistant" : "user";
+        Ui.toast(this, "正在分叉…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final JSONObject result = api.forkSession(file, role, message.timestamp, message.text);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            loadLibrary();
+                            final String title = result.optString("title", "新会话");
+                            final String target = result.optString("file", "");
+                            // 分叉完通常就要接着往下聊，直接给个入口，省得再去历史里翻
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("已分叉出新会话")
+                                    .setMessage(title)
+                                    .setPositiveButton("打开", new android.content.DialogInterface.OnClickListener() {
+                                        @Override
+                                        public void onClick(android.content.DialogInterface dialogInterface, int which) {
+                                            if (target.isEmpty()) return;
+                                            openForked(target, cwd, title);
+                                        }
+                                    })
+                                    .setNegativeButton("留在这里", null)
+                                    .show();
+                        }
+                    });
+                } catch (final Api.Failure failure) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Ui.toast(MainActivity.this, failure.getMessage());
+                        }
+                    });
+                }
+            }
+        }, "pi-fork").start();
+    }
+
+    private void openForked(final String file, final String cwd, final String title) {
+        Ui.toast(this, "正在打开…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final String newPane = api.open(file, cwd, title);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            syncState(false);
+                            openChat(newPane);
+                        }
+                    });
+                } catch (final Api.Failure failure) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Ui.toast(MainActivity.this, failure.getMessage());
+                        }
+                    });
+                }
+            }
+        }, "pi-fork-open").start();
+    }
+
+    /** 长按历史会话：如果这个会话正在电脑上跑，带上 paneId 让 pi 去改名 */
+    private void sessionMenu(Data.Session session) {
+        String paneId = null;
+        for (Data.Pane pane : panes) {
+            if (session.file != null && session.file.equals(pane.sessionFile)) {
+                paneId = pane.id;
+                break;
+            }
+        }
+        final String target = paneId;
+        Admin.sessionMenu(this, api, session, target, new Admin.Refresh() {
+            @Override
+            public void onRefresh() {
+                refreshAll();
+            }
+        });
+    }
+
+    /** 能力开关默认落在当前对话的项目上，没有对话时用第一个打开的项目 */
+    private String activeProjectPath() {
+        if (chat.paneId() != null) {
+            Data.Pane pane = findPane(chat.paneId());
+            if (pane != null && pane.projectPath != null && !pane.projectPath.isEmpty()) return pane.projectPath;
+        }
+        for (Data.Pane pane : panes) {
+            if (pane.projectPath != null && !pane.projectPath.isEmpty()) return pane.projectPath;
+        }
+        return "";
+    }
 
     private void refreshAll() {
         certBlocked = false;

@@ -8,6 +8,11 @@ import type {
   RemoteLibrary,
   RemoteMessage,
   RemotePaneInfo,
+  RemoteUsage,
+  RemoteModels,
+  RemoteCapabilities,
+  RemoteCapabilityKind,
+  RemoteSettings,
   PiRecord
 } from '@shared/types'
 import mobileHtml from './mobile.html?raw'
@@ -21,6 +26,19 @@ const MAX_IMAGES_TOTAL = 16 * 1024 * 1024
 const MAX_PROMPT_BODY = 24 * 1024 * 1024
 /** 模型正文里引用的本地图片，单张上限（模型常贴截图，给宽一点） */
 const MAX_LOCAL_IMAGE_BYTES = 16 * 1024 * 1024
+
+/**
+ * 需要 manage 权限的写接口。新增写接口时把它加进来，
+ * 路由里只有这一处统一校验，避免以后漏掉某个接口变成后门。
+ */
+const MANAGE_ROUTES = new Set([
+  '/api/session/rename',
+  '/api/session/delete',
+  '/api/session/fork',
+  '/api/pane-model',
+  '/api/capability',
+  '/api/settings'
+])
 
 /** pi RPC 的图片块：{ type:'image', data: base64, mimeType } */
 export interface RemoteImageInput {
@@ -65,6 +83,33 @@ export interface RemoteBackend {
    * 其它一律拒绝。手机拿到的是 `/api/local-image?p=<绝对路径>`。
    */
   localImage(path: string): { file: string; mime: string; size: number } | undefined
+  /** 手机端被授予的权限：manage 管理面、files 文件面、terminal 执行面 */
+  can(scope: 'manage' | 'files' | 'terminal'): boolean
+
+  // —— 第一批：管理面 ——
+  usage(days: number): Promise<RemoteUsage>
+  renameSession(input: { file: string; name: string; paneId?: string }): Promise<void>
+  deleteSession(file: string): Promise<void>
+  forkSession(input: {
+    file: string
+    role: 'user' | 'assistant'
+    timestamp: number
+    text?: string
+  }): Promise<{ file: string; title: string }>
+  models(): Promise<RemoteModels>
+  selectModel(paneId: string, key: string): Promise<void>
+  selectThinking(paneId: string, level: string): Promise<void>
+  capabilities(projectPath: string): Promise<RemoteCapabilities>
+  setCapability(input: {
+    kind: RemoteCapabilityKind
+    id: string
+    scope: 'user' | 'project'
+    enabled: boolean
+    projectPath: string
+  }): Promise<RemoteCapabilities>
+  settings(): Promise<RemoteSettings>
+  updateSettings(patch: Partial<RemoteSettings>): Promise<RemoteSettings>
+
   touch(deviceId: string): Promise<void>
 }
 
@@ -94,8 +139,7 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
   res.end(body)
 }
 
-/** 图片二进制直出：只给位图、禁止嗅探、不允许被当成 HTML 执行 */
-function sendImage(res: ServerResponse, file: string, mime: string, cache: string): void {
+/** 图片二进制直出：只给位图、禁止嗅探、不允许被当成 HTML 执行 */function sendImage(res: ServerResponse, file: string, mime: string, cache: string): void {
   res.writeHead(200, {
     'content-type': mime,
     'cache-control': cache,
@@ -206,6 +250,8 @@ export class RemoteServer {
   private openHits = new Map<string, { count: number; resetAt: number }>()
   /** 本地图片直出会读磁盘，一屏消息里的图不能无上限刷 */
   private imageHits = new Map<string, { count: number; resetAt: number }>()
+  /** 管理面写操作（改名/删会话/换模型/开关能力/改设置）按设备限流 */
+  private manageHits = new Map<string, { count: number; resetAt: number }>()
 
   constructor(private backend: RemoteBackend) {}
 
@@ -530,6 +576,137 @@ export class RemoteServer {
         sendJson(res, 500, { error: error instanceof Error ? error.message : '读取会话列表失败' })
       }
       return
+    }
+
+    // ——— 第一批：管理面。写操作统一先过 manage 权限，读操作不设门槛 ———
+    if (path === '/api/usage' && req.method === 'GET') {
+      const days = Math.min(180, Math.max(1, Number(url.searchParams.get('days') ?? 30) || 30))
+      try {
+        sendJson(res, 200, await this.backend.usage(days))
+      } catch (error) {
+        sendJson(res, 500, { error: error instanceof Error ? error.message : '统计失败' })
+      }
+      return
+    }
+
+    if (path === '/api/models' && req.method === 'GET') {
+      try {
+        sendJson(res, 200, await this.backend.models())
+      } catch (error) {
+        sendJson(res, 500, { error: error instanceof Error ? error.message : '读取模型失败' })
+      }
+      return
+    }
+
+    if (path === '/api/capabilities' && req.method === 'GET') {
+      try {
+        sendJson(res, 200, await this.backend.capabilities(url.searchParams.get('projectPath') ?? ''))
+      } catch (error) {
+        sendJson(res, 500, { error: error instanceof Error ? error.message : '读取能力列表失败' })
+      }
+      return
+    }
+
+    if (path === '/api/settings' && req.method === 'GET') {
+      sendJson(res, 200, await this.backend.settings())
+      return
+    }
+
+    if (req.method === 'POST' && MANAGE_ROUTES.has(path)) {
+      if (!this.backend.can('manage')) {
+        sendJson(res, 403, { error: '手机没有管理权限：请在电脑上打开 设置 → 手机接入 → 手机权限' })
+        return
+      }
+      if (this.limited(this.manageHits, device.id, 60, 60_000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' })
+        return
+      }
+      const body = await readBody(req).catch(() => ({}) as Record<string, unknown>)
+      try {
+        if (path === '/api/session/rename') {
+          const file = String(body.file ?? '').trim()
+          const name = String(body.name ?? '').trim().slice(0, 120)
+          if (!file || !name) {
+            sendJson(res, 400, { error: '会话与名称都不能为空' })
+            return
+          }
+          await this.backend.renameSession({
+            file,
+            name,
+            paneId: typeof body.paneId === 'string' ? body.paneId : undefined
+          })
+          sendJson(res, 200, { ok: true })
+          return
+        }
+        if (path === '/api/session/delete') {
+          const file = String(body.file ?? '').trim()
+          if (!file) {
+            sendJson(res, 400, { error: '缺少会话文件' })
+            return
+          }
+          await this.backend.deleteSession(file)
+          sendJson(res, 200, { ok: true })
+          return
+        }
+        if (path === '/api/session/fork') {
+          const file = String(body.file ?? '').trim()
+          const role = body.role === 'assistant' ? 'assistant' : 'user'
+          const timestamp = Number(body.timestamp)
+          if (!file || !Number.isFinite(timestamp)) {
+            sendJson(res, 400, { error: '分叉参数不完整' })
+            return
+          }
+          const result = await this.backend.forkSession({
+            file,
+            role,
+            timestamp,
+            text: typeof body.text === 'string' ? body.text : undefined
+          })
+          sendJson(res, 200, { ok: true, ...result })
+          return
+        }
+        if (path === '/api/pane-model') {
+          const paneId = String(body.paneId ?? '')
+          const key = String(body.model ?? '')
+          if (!paneId) {
+            sendJson(res, 400, { error: '缺少会话 id' })
+            return
+          }
+          if (key) {
+            await this.backend.selectModel(paneId, key)
+          } else {
+            await this.backend.selectThinking(paneId, String(body.thinking ?? ''))
+          }
+          sendJson(res, 200, { ok: true })
+          return
+        }
+        if (path === '/api/capability') {
+          const kind = String(body.kind ?? '') as RemoteCapabilityKind
+          if (!['skill', 'plugin', 'mcp', 'tool'].includes(kind) || typeof body.id !== 'string' || !body.id) {
+            sendJson(res, 400, { error: '能力参数不完整' })
+            return
+          }
+          sendJson(
+            res,
+            200,
+            await this.backend.setCapability({
+              kind,
+              id: body.id,
+              scope: body.scope === 'project' ? 'project' : 'user',
+              enabled: body.enabled !== false,
+              projectPath: String(body.projectPath ?? '')
+            })
+          )
+          return
+        }
+        if (path === '/api/settings') {
+          sendJson(res, 200, await this.backend.updateSettings(body as Partial<RemoteSettings>))
+          return
+        }
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : '操作失败' })
+        return
+      }
     }
 
     if (path === '/api/open' && req.method === 'POST') {

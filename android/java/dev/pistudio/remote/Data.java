@@ -21,6 +21,7 @@ public final class Data {
         public String projectPath = "";
         public String status = "idle";
         public String model;
+        public String sessionFile;
         public boolean streaming;
         public long updatedAt;
     }
@@ -97,6 +98,47 @@ public final class Data {
         public final List<String> options = new ArrayList<>();
     }
 
+    /** 一个可选的模型：key 是 provider/modelId，切换时原样回传 */
+    public static class ModelOption {
+        public String key = "";
+        public String name = "";
+        public String provider = "";
+        public boolean reasoning;
+    }
+
+    /** 某个对话当前的模型、可选模型与可用思考等级（都来自 pi 自己） */
+    public static class PaneModel {
+        public String paneId = "";
+        public String title = "";
+        public String model = "";
+        public String thinking = "";
+        public final List<String> levels = new ArrayList<>();
+        public final List<ModelOption> models = new ArrayList<>();
+    }
+
+    public static class CapItem {
+        public String kind = "skill";
+        public String id = "";
+        public String name = "";
+        public String detail = "";
+        public String scope = "user";
+        public boolean enabled;
+    }
+
+    public static class Caps {
+        public boolean skills = true;
+        public boolean plugins = true;
+        public boolean mcp = true;
+        public String projectPath = "";
+        public final List<CapItem> items = new ArrayList<>();
+    }
+
+    public static class UsageDay {
+        public String date = "";
+        public long tokens;
+        public double cost;
+    }
+
     // ---- 解析 ----
 
     public static Pane pane(JSONObject object) {
@@ -108,6 +150,7 @@ public final class Data {
         pane.projectPath = object.optString("projectPath", "");
         pane.status = object.optString("status", "idle");
         pane.model = emptyToNull(object.optString("model", ""));
+        pane.sessionFile = emptyToNull(object.optString("sessionFile", ""));
         pane.streaming = object.optBoolean("streaming", false);
         pane.updatedAt = object.optLong("updatedAt", 0);
         return pane;
@@ -331,5 +374,91 @@ public final class Data {
 
     private static String emptyToNull(String value) {
         return value == null || value.trim().isEmpty() ? null : value.trim();
+    }
+
+    // ---- 管理面（第一批）----
+
+    public static PaneModel paneModel(JSONObject object) {
+        PaneModel out = new PaneModel();
+        out.paneId = object.optString("paneId", "");
+        out.title = object.optString("title", "");
+        out.model = object.optString("model", "");
+        out.thinking = object.optString("thinking", "");
+        JSONArray levels = object.optJSONArray("levels");
+        if (levels != null) {
+            for (int i = 0; i < levels.length(); i += 1) {
+                String level = levels.optString(i, "");
+                if (!level.isEmpty()) out.levels.add(level);
+            }
+        }
+        JSONArray models = object.optJSONArray("models");
+        if (models != null) {
+            for (int i = 0; i < models.length(); i += 1) {
+                JSONObject item = models.optJSONObject(i);
+                if (item == null) continue;
+                ModelOption option = new ModelOption();
+                option.key = item.optString("key", "");
+                option.name = item.optString("name", option.key);
+                option.provider = item.optString("provider", "");
+                option.reasoning = item.optBoolean("reasoning", false);
+                if (!option.key.isEmpty()) out.models.add(option);
+            }
+        }
+        return out;
+    }
+
+    public static Caps caps(JSONObject object) {
+        Caps out = new Caps();
+        JSONObject categories = object.optJSONObject("categories");
+        if (categories != null) {
+            out.skills = categories.optBoolean("skills", true);
+            out.plugins = categories.optBoolean("plugins", true);
+            out.mcp = categories.optBoolean("mcp", true);
+        }
+        out.projectPath = object.optString("projectPath", "");
+        JSONArray items = object.optJSONArray("items");
+        if (items != null) {
+            for (int i = 0; i < items.length(); i += 1) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                CapItem cap = new CapItem();
+                cap.kind = item.optString("kind", "skill");
+                cap.id = item.optString("id", "");
+                cap.name = item.optString("name", "");
+                cap.detail = item.optString("detail", "");
+                cap.scope = item.optString("scope", "user");
+                cap.enabled = item.optBoolean("enabled", false);
+                if (!cap.id.isEmpty()) out.items.add(cap);
+            }
+        }
+        return out;
+    }
+
+    public static List<UsageDay> usage(JSONObject object) {
+        List<UsageDay> out = new ArrayList<>();
+        JSONArray points = object.optJSONArray("points");
+        if (points == null) return out;
+        for (int i = 0; i < points.length(); i += 1) {
+            JSONObject item = points.optJSONObject(i);
+            if (item == null) continue;
+            UsageDay day = new UsageDay();
+            day.date = item.optString("date", "");
+            day.tokens = item.optLong("tokens", 0);
+            day.cost = item.optDouble("cost", 0);
+            out.add(day);
+        }
+        return out;
+    }
+
+    /** 思考等级的中文标签，和桌面端保持一致 */
+    public static String thinkingLabel(String level) {
+        if ("off".equals(level)) return "关闭思考";
+        if ("minimal".equals(level)) return "极简";
+        if ("low".equals(level)) return "低";
+        if ("medium".equals(level)) return "中";
+        if ("high".equals(level)) return "高";
+        if ("xhigh".equals(level)) return "很高";
+        if ("max".equals(level)) return "最大";
+        return level == null ? "" : level;
     }
 }

@@ -5,25 +5,36 @@ import { stat } from 'node:fs/promises'
 import { homedir, networkInterfaces } from 'node:os'
 import { request as httpsRequest } from 'node:https'
 import { extname, isAbsolute, join, normalize } from 'node:path'
+import { shell } from 'electron'
 import QRCode from 'qrcode'
 import type {
   AppSettings,
   PiRecord,
+  RemoteCapabilities,
+  RemoteCapabilityItem,
+  RemoteCapabilityKind,
   RemoteConfig,
   RemoteDeviceInfo,
   RemoteLibrary,
   RemoteMessage,
+  RemoteModels,
   RemotePaneInfo,
+  RemotePaneModel,
   RemoteProjectInfo,
   RemoteSessionInfo,
+  RemoteSettings,
   RemoteStatus,
   RemoteUiResult,
+  RemoteUsage,
   SakuraAccount,
   SakuraPanel,
   SakuraTunnel
 } from '@shared/types'
 import type { PiManager } from '../piManager'
 import { isPathInside, piSessionsDir, userDataDir } from '../paths'
+import { listCapabilities, setCapabilityEnabled, setToolEnabled } from '../capabilities'
+import { appendSessionName, forkSession, usageReport } from '../sessions'
+import { pruneSessionTools } from '../sessionTools'
 import { DeviceStore } from './devices'
 import { normalizeRemoteMessages } from './format'
 import { RemoteImages } from './images'
@@ -126,7 +137,8 @@ export class RemoteManager {
     sakuraSigninAt: '09:30',
     sakuraSigninLast: 0,
     sakuraSigninLastTry: 0,
-    sakuraSigninResult: ''
+    sakuraSigninResult: '',
+    permissions: { manage: true, files: false, terminal: false }
   }
   /** 樱花账号信息与隧道列表，只在设置页打开时刷新，避免每轮状态推送都打 API */
   private sakuraAccount: SakuraAccount | null = null
@@ -138,6 +150,8 @@ export class RemoteManager {
   private live = new Map<string, LiveState>()
   private cache = new Map<string, RemoteMessage[]>()
   private qrCache = new Map<string, string>()
+  /** 模型/思考等级每 4 秒批量问一次 pi，避免手机下拉反复开就反复 RPC */
+  private modelsCache: { at: number; value: RemoteModels } | null = null
   private refreshing = new Set<string>()
   private refreshQueue = new Set<string>()
   private refreshTimers = new Map<string, NodeJS.Timeout>()
@@ -169,6 +183,18 @@ export class RemoteManager {
       respondUi: (paneId, payload) => this.respondUi(paneId, payload),
       image: (name) => this.images.resolve(name),
       localImage: (path) => this.localImage(path),
+      can: (scope) => this.can(scope),
+      usage: (days) => this.usage(days),
+      renameSession: (input) => this.renameSession(input),
+      deleteSession: (file) => this.deleteSession(file),
+      forkSession: (input) => this.forkRemoteSession(input),
+      models: () => this.models(),
+      selectModel: (paneId, key) => this.selectModel(paneId, key),
+      selectThinking: (paneId, level) => this.selectThinking(paneId, level),
+      capabilities: (projectPath) => this.capabilities(projectPath),
+      setCapability: (input) => this.setCapability(input),
+      settings: () => this.remoteSettings(),
+      updateSettings: (patch) => this.updateRemoteSettings(patch),
       touch: (deviceId) => this.devices.touch(deviceId)
     })
     this.tunnel = new CloudflaredTunnel({
@@ -1072,13 +1098,293 @@ export class RemoteManager {
     }
   }
 
+  // —————— 第一批：管理面 ——————
+
+  /** 权限位：手机能改到什么程度，由电脑上的设置决定 */
+  private can(scope: 'manage' | 'files' | 'terminal'): boolean {
+    const permissions = this.config.permissions
+    return !!permissions && permissions[scope] === true
+  }
+
+  /** 只接受 pi 会话目录里真实存在的 .jsonl，别的路径一律当参数攻击处理 */
+  private assertSessionFile(raw: unknown): string {
+    const file = String(raw ?? '').trim()
+    if (!file || file.length > 1024 || file.includes('\0')) throw new Error('缺少会话文件')
+    if (!isPathInside(file, piSessionsDir()) || !file.toLowerCase().endsWith('.jsonl')) {
+      throw new Error('只能操作 pi 会话目录内的记录')
+    }
+    // 手机传上来的是 URL 里的正斜杠路径；Electron 的 shell.trashItem 在 Windows 上
+    // 只认反斜杠，不归一化会报 "Failed to parse path"
+    return normalize(file)
+  }
+
+  private async usage(days: number): Promise<RemoteUsage> {
+    const report = await usageReport(days)
+    return {
+      totalTokens: report.totalTokens,
+      totalCost: report.totalCost,
+      last7Days: report.last7Days,
+      peak: report.peak,
+      points: report.points.map((point) => ({ date: point.date, tokens: point.tokens, cost: point.cost }))
+    }
+  }
+
+  private async renameSession(input: { file: string; name: string; paneId?: string }): Promise<void> {
+    const file = this.assertSessionFile(input.file)
+    const name = String(input.name ?? '')
+      .replace(/[\r\n]+/gu, ' ')
+      .trim()
+      .slice(0, 120)
+    if (!name) throw new Error('会话名称不能为空')
+    // 会话正在电脑上跑着时交给 pi 追加 session_info，避免两边同时写同一个 JSONL
+    let writtenByPi = false
+    if (input.paneId && this.registry.get(input.paneId)) {
+      try {
+        const response = await this.deps.pi.command(input.paneId, { type: 'set_session_name', name }, 10_000)
+        writtenByPi = !response || response.success !== false
+      } catch {
+        writtenByPi = false
+      }
+      if (writtenByPi) {
+        this.registry.patch(input.paneId, { title: name })
+        void this.pushPane(input.paneId)
+      }
+    }
+    if (!writtenByPi) await appendSessionName(file, name)
+    this.libraryCache = null
+  }
+
+  private async deleteSession(rawFile: unknown): Promise<void> {
+    const file = this.assertSessionFile(rawFile)
+    await shell.trashItem(file)
+    await pruneSessionTools({ files: [file] })
+    this.libraryCache = null
+  }
+
+  private async forkRemoteSession(input: {
+    file: string
+    role: 'user' | 'assistant'
+    timestamp: number
+    text?: string
+  }): Promise<{ file: string; title: string }> {
+    const file = this.assertSessionFile(input.file)
+    const result = await forkSession({
+      sessionFile: file,
+      role: input.role === 'assistant' ? 'assistant' : 'user',
+      timestamp: input.timestamp,
+      text: input.text
+    })
+    this.libraryCache = null
+    return { file: result.file, title: result.title }
+  }
+
+  /** 每个打开着的会话实际可选的模型与思考等级，直接问 pi，不自己猜 */
+  private async models(): Promise<RemoteModels> {
+    const cached = this.modelsCache
+    if (cached && Date.now() - cached.at < 4_000) return cached.value
+    const panes = await Promise.all(
+      this.registry.list().map(async (pane) => {
+        const [stateRes, modelsRes, levelsRes] = await Promise.all([
+          this.deps.pi.command(pane.id, { type: 'get_state' }, 8_000),
+          this.deps.pi.command(pane.id, { type: 'get_available_models' }, 8_000),
+          this.deps.pi.command(pane.id, { type: 'get_available_thinking_levels' }, 8_000)
+        ])
+        const state = (stateRes?.data ?? {}) as {
+          model?: { provider?: string; id?: string }
+          thinkingLevel?: string
+        }
+        const models = ((modelsRes?.data?.models ?? []) as Array<{
+          provider?: string
+          id?: string
+          name?: string
+          reasoning?: boolean
+        }>)
+          .filter((model) => model?.provider && model?.id)
+          .map((model) => ({
+            key: `${model.provider}/${model.id}`,
+            name: model.name || String(model.id),
+            provider: String(model.provider),
+            reasoning: !!model.reasoning
+          }))
+        const current =
+          state.model?.provider && state.model?.id
+            ? `${state.model.provider}/${state.model.id}`
+            : (pane.model ?? '')
+        const model: RemotePaneModel = {
+          paneId: pane.id,
+          title: pane.title,
+          model: current,
+          thinking: String(state.thinkingLevel ?? ''),
+          levels: ((levelsRes?.data?.levels ?? []) as string[]).map(String),
+          models
+        }
+        return model
+      })
+    )
+    const value: RemoteModels = { panes }
+    this.modelsCache = { at: Date.now(), value }
+    return value
+  }
+
+  private async selectModel(paneId: string, key: string): Promise<void> {
+    if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
+    const index = key.indexOf('/')
+    if (index <= 0 || index === key.length - 1) throw new Error('模型标识应为 provider/modelId')
+    const provider = key.slice(0, index)
+    const modelId = key.slice(index + 1)
+    const response = await this.deps.pi.command(paneId, { type: 'set_model', provider, modelId }, 20_000)
+    if (response && response.success === false) throw new Error(String(response.error ?? '切换模型失败'))
+    this.registry.patch(paneId, { model: key })
+    this.modelsCache = null
+  }
+
+  private async selectThinking(paneId: string, level: string): Promise<void> {
+    if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
+    const allowed = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+    if (!allowed.includes(level)) throw new Error('未知的思考等级')
+    const response = await this.deps.pi.command(paneId, { type: 'set_thinking_level', level }, 15_000)
+    if (response && response.success === false) throw new Error(String(response.error ?? '切换思考等级失败'))
+    this.modelsCache = null
+  }
+
+  /** 只允许项目列表里的路径，避免手机传任意目录让主进程序扫描磁盘 */
+  private async resolveProjectPath(raw: unknown): Promise<string> {
+    const projects = await this.deps.listProjects()
+    const wanted = String(raw ?? '').trim()
+    if (wanted) {
+      const hit = projects.find((project) => project.path === wanted)
+      if (hit) return hit.path
+    }
+    const pane = this.registry.list()[0]
+    if (pane && projects.some((project) => project.path === pane.projectPath)) return pane.projectPath
+    return projects.find((project) => !project.archived)?.path ?? ''
+  }
+
+  private async capabilities(rawProjectPath: unknown): Promise<RemoteCapabilities> {
+    const projectPath = await this.resolveProjectPath(rawProjectPath)
+    const [snapshot, settings] = await Promise.all([
+      listCapabilities(projectPath || undefined),
+      this.deps.loadSettings()
+    ])
+    const items: RemoteCapabilityItem[] = []
+    for (const skill of snapshot.skills) {
+      items.push({
+        kind: 'skill',
+        id: skill.path,
+        name: skill.name,
+        detail: skill.description || '',
+        enabled: skill.enabled,
+        scope: skill.scope
+      })
+    }
+    for (const plugin of snapshot.plugins) {
+      items.push({
+        kind: 'plugin',
+        id: plugin.path,
+        name: plugin.name,
+        detail: plugin.description || '',
+        enabled: plugin.enabled,
+        scope: plugin.scope
+      })
+    }
+    for (const server of snapshot.mcp) {
+      items.push({
+        kind: 'mcp',
+        id: server.name,
+        name: server.name,
+        detail: server.url || server.command || '',
+        enabled: server.enabled,
+        scope: server.scope
+      })
+    }
+    for (const tool of snapshot.tools) {
+      items.push({
+        kind: 'tool',
+        id: tool.name,
+        name: tool.name,
+        detail: tool.tag || tool.description || '',
+        enabled: tool.enabled,
+        scope: 'user'
+      })
+    }
+    return {
+      categories: {
+        skills: settings.enableSkills,
+        plugins: settings.enablePlugins,
+        mcp: settings.enableMcp
+      },
+      items,
+      projectPath
+    }
+  }
+
+  private async setCapability(input: {
+    kind: RemoteCapabilityKind
+    id: string
+    scope: 'user' | 'project'
+    enabled: boolean
+    projectPath: string
+  }): Promise<RemoteCapabilities> {
+    const projectPath = await this.resolveProjectPath(input.projectPath)
+    if (input.kind === 'tool') await setToolEnabled(input.id, input.enabled, projectPath || undefined)
+    else {
+      await setCapabilityEnabled(
+        { kind: input.kind, id: input.id, scope: input.scope, enabled: input.enabled },
+        projectPath || undefined
+      )
+    }
+    return this.capabilities(projectPath)
+  }
+
+  private async remoteSettings(): Promise<RemoteSettings> {
+    const settings = await this.deps.loadSettings()
+    return {
+      theme: settings.theme,
+      sendKey: settings.sendKey,
+      showThinking: settings.showThinking,
+      expandTools: settings.expandTools,
+      enableSkills: settings.enableSkills,
+      enablePlugins: settings.enablePlugins,
+      enableMcp: settings.enableMcp,
+      permissions: { ...this.config.permissions }
+    }
+  }
+
+  /**
+   * 手机端改设置。刻意只认这几个字段：其它（piCommand、localServices、远端隧道…）
+   * 一旦被远程改错，手机和电脑可能同时失联，只能回到机器前救。
+   */
+  private async updateRemoteSettings(patch: Partial<RemoteSettings>): Promise<RemoteSettings> {
+    const next: Partial<AppSettings> = {}
+    if (patch.theme === 'light' || patch.theme === 'dark' || patch.theme === 'system') next.theme = patch.theme
+    if (patch.sendKey === 'enter' || patch.sendKey === 'ctrl-enter') next.sendKey = patch.sendKey
+    if (typeof patch.showThinking === 'boolean') next.showThinking = patch.showThinking
+    if (typeof patch.expandTools === 'boolean') next.expandTools = patch.expandTools
+    if (typeof patch.enableSkills === 'boolean') next.enableSkills = patch.enableSkills
+    if (typeof patch.enablePlugins === 'boolean') next.enablePlugins = patch.enablePlugins
+    if (typeof patch.enableMcp === 'boolean') next.enableMcp = patch.enableMcp
+    const saved = Object.keys(next).length > 0 ? await this.deps.saveSettings(next) : null
+    if (patch.permissions) {
+      // 手机只能收紧、不能提权：文件与终端必须由用户在电脑上打开
+      const current = this.config.permissions
+      this.config.permissions = {
+        manage: patch.permissions.manage === true,
+        files: current.files === true && patch.permissions.files === true,
+        terminal: current.terminal === true && patch.permissions.terminal === true
+      }
+      await this.deps.saveSettings({ remote: { ...this.config } })
+    }
+    // 桌面渲染层的主题、发送键等立刻跟上
+    if (saved) this.deps.send('app:settings', saved)
+    return this.remoteSettings()
+  }
+
   private async prompt(
     paneId: string,
     text: string,
     images: RemoteImageInput[] = [],
     options: { interrupt?: boolean; queue?: boolean } = {}
-  ): Promise<'direct' | 'steer' | 'followUp'> {
-    if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
+  ): Promise<'direct' | 'steer' | 'followUp'> {    if (!this.registry.get(paneId)) throw new Error('该对话未在电脑上打开')
     if (options.interrupt) {
       // 手机端「打断这一轮、马上说下一句」：先 abort 再发。
       // abort 返回时 pi 一般已经收敛（agent_settled 先到），这里再等一小会儿兜底，

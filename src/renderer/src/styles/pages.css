@@ -928,6 +928,15 @@ button.model-chip:hover {
   margin-top: 2px;
   line-height: 1.55;
 }
+/* 一列放多个开关（手机权限）：标签与 switch 一条一行 */
+.set-toggle-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
 .set-row .control {
   flex: 0 0 auto;
   display: flex;

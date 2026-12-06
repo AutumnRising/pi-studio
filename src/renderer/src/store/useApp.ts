@@ -174,7 +174,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     sakuraSigninAt: '09:30',
     sakuraSigninLast: 0,
     sakuraSigninLastTry: 0,
-    sakuraSigninResult: ''
+    sakuraSigninResult: '',
+    permissions: { manage: true, files: false, terminal: false }
   }
 }
 
@@ -418,6 +419,11 @@ export const useApp = create<AppState>((set, get) => ({
       if (data.settings.theme === 'system') {
         window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme('system'))
       }
+      // 手机端改了设置（主题、发送键等）：桌面层立刻跟上，不用重启
+      window.piStudio.remote.onSettings((next) => {
+        applyTheme(next.theme)
+        set({ settings: next })
+      })
     } catch (error) {
       set({ booted: true, bootError: error instanceof Error ? error.message : String(error) })
     }

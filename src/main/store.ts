@@ -39,7 +39,10 @@ const DEFAULT_SETTINGS: AppSettings = {
     sakuraSigninAt: '09:30',
     sakuraSigninLast: 0,
     sakuraSigninLastTry: 0,
-    sakuraSigninResult: ''
+    sakuraSigninResult: '',
+    // 管理面默认放开（改会话名、切模型、开关技能都只是配置）；
+    // 文件与终端是把机器交出去的能力，升级后由用户在电脑上逐项打开
+    permissions: { manage: true, files: false, terminal: false }
   }
 }
 
@@ -63,7 +66,15 @@ const settingsFile = (): string => join(userDataDir(), 'settings.json')
 const projectsFile = (): string => join(userDataDir(), 'projects.json')
 
 export async function getSettings(): Promise<AppSettings> {
-  return readJson<AppSettings>(settingsFile(), DEFAULT_SETTINGS)
+  const settings = await readJson<AppSettings>(settingsFile(), DEFAULT_SETTINGS)
+  // readJson 是浅合并：老版本的 settings.json 里的 remote 会整块覆盖默认值，
+  // 因此新增的字段要在这里补，否则升级后 permissions 会是 undefined
+  settings.remote = {
+    ...DEFAULT_SETTINGS.remote,
+    ...settings.remote,
+    permissions: { ...DEFAULT_SETTINGS.remote.permissions, ...settings.remote?.permissions }
+  }
+  return settings
 }
 
 export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
