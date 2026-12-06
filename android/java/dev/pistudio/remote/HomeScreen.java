@@ -37,6 +37,9 @@ public class HomeScreen {
         void onDisconnect();
 
         void onCert();
+
+        /** 「我的 → 关于 → 检查更新」：去电脑端问有没有新的安装包 */
+        void onCheckUpdate();
     }
 
     private static final int TAB_PANES = 0;
@@ -616,6 +619,14 @@ public class HomeScreen {
         LinearLayout about = Ui.column(activity);
         about.setBackground(Ui.solid(Ui.SURFACE, Ui.dpf(activity, 17)));
         about.addView(infoRow("版本", Api.APP_VERSION));
+        about.addView(Ui.line(activity));
+        about.addView(actionRow("检查更新", "看看电脑上有没有新的手机安装包", R.drawable.ic_refresh,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View view) {
+                        listener.onCheckUpdate();
+                    }
+                }));
         about.addView(Ui.line(activity));
         about.addView(infoRow("运行方式", "pi 在电脑上运行"));
         about.addView(Ui.line(activity));

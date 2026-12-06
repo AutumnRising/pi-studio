@@ -128,6 +128,11 @@ public class MainActivity extends Activity {
             public void onCert() {
                 showCertState();
             }
+
+            @Override
+            public void onCheckUpdate() {
+                checkUpdate();
+            }
         });
 
         chat = new ChatScreen(this, new ChatScreen.Listener() {
@@ -366,6 +371,86 @@ public class MainActivity extends Activity {
                 }
             }
         }, "pi-pair").start();
+    }
+
+    /**
+     * 「我的 → 关于 → 检查更新」：问电脑端 resources 里那份 apk 是哪个版本。
+     * 服务端不解析 apk（没有 aapt），版本来自构建时写下的 pi-studio-remote.apk.json。
+     */
+    private void checkUpdate() {
+        if (!api.hasSession()) {
+            Ui.toast(this, "先连上电脑再看更新");
+            return;
+        }
+        Ui.toast(this, "正在检查更新…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final JSONObject info = api.update(Api.APP_VERSION_CODE);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            showUpdateResult(info);
+                        }
+                    });
+                } catch (final Api.Failure failure) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Ui.toast(MainActivity.this, failure.getMessage());
+                        }
+                    });
+                }
+            }
+        }, "pi-update").start();
+    }
+
+    private void showUpdateResult(JSONObject info) {
+        if (isFinishing()) return;
+        String desktop = info.optString("desktop", "");
+        JSONObject app = info.optJSONObject("app");
+        if (app == null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("手机端 " + Api.APP_VERSION)
+                    .setMessage("电脑上还没有打包手机安装包。\n\n电脑端 Pi Studio " + desktop)
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        if (!info.optBoolean("hasUpdate", false)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("已是最新版本")
+                    .setMessage("手机端 " + Api.APP_VERSION + "，电脑端 Pi Studio " + desktop + "。")
+                    .setPositiveButton("好", null)
+                    .show();
+            return;
+        }
+        final String versionName = app.optString("versionName", "");
+        final String url = downloadUrl();
+        new AlertDialog.Builder(this)
+                .setTitle("手机端有新版本 " + versionName)
+                .setMessage("本机是 " + Api.APP_VERSION + "，电脑上的安装包是 " + versionName + "。\n\n"
+                        + "下载后用系统安装器覆盖安装即可，配对信息不会丢。")
+                .setNegativeButton("稍后", null)
+                .setPositiveButton("下载安装包", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                        } catch (Exception error) {
+                            Ui.toast(MainActivity.this, "没有能打开链接的应用，请手动访问 " + url);
+                        }
+                    }
+                })
+                .show();
+    }
+
+    /** /app.apk 不需要配对凭据，直接给系统下载器就是最新包 */
+    private String downloadUrl() {
+        String base = api.base();
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        return base + "/app.apk";
     }
 
     /** 我的页里那行「服务器证书」：能看到状态，也能反悔。 */

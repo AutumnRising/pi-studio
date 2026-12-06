@@ -33,8 +33,8 @@ const KEYSTORE = join(ANDROID, 'keystore', 'pi-remote.jks')
 const KEYSTORE_PASS = 'pistudio'
 const KEY_ALIAS = 'pi-remote'
 const PACKAGE = 'dev.pistudio.remote'
-const VERSION_CODE = '6'
-const VERSION_NAME = '2.0.4'
+const VERSION_CODE = '7'
+const VERSION_NAME = '2.0.5'
 const MIN_SDK = '24'
 const TARGET_SDK = '34'
 const ZXING = { name: 'zxing-core-3.5.3.jar', path: 'com/google/zxing/core/3.5.3/core-3.5.3.jar' }
@@ -339,6 +339,20 @@ async function main() {
   run(exe('apksigner'), ['verify', '--print-certs', apkOut])
 
   copyFileSync(apkOut, join(ROOT, 'resources', 'pi-studio-remote.apk'))
+  // 手机端「检查更新」要靠这份元数据：服务端没有 aapt，不解析 apk，只读这里
+  writeFileSync(
+    join(ROOT, 'resources', 'pi-studio-remote.apk.json'),
+    JSON.stringify(
+      {
+        versionName: VERSION_NAME,
+        versionCode: Number(VERSION_CODE),
+        size: statSync(apkOut).size,
+        builtAt: Date.now()
+      },
+      null,
+      2
+    ) + '\n'
+  )
 
   const size = statSync(apkOut).size
   log(`\n✓ ${apkOut}  (${humanSize(size)})`)

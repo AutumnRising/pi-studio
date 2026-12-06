@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { stat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app } from 'electron'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -319,6 +319,47 @@ export class RemoteServer {
     return entry.count > max
   }
 
+  /**
+   * 手机端「检查更新」：电脑端版本 + `resources/` 里那个 apk 的版本。
+   * apk 的 versionCode/versionName 由 `scripts/build-apk.mjs` 构建时写进同名 `.json`，
+   * 服务端不解析 apk（没有 aapt），只读这份元数据。缺失时 `app` 为 null，
+   * 手机端据此提示「电脑上还没打包手机 App」。
+   */
+  private async updateInfo(rawCode: string | null): Promise<{
+    desktop: string
+    app: { versionName: string; versionCode: number; size: number; builtAt: number; url: string } | null
+    hasUpdate: boolean
+  }> {
+    const dir = join(app.getAppPath(), 'resources')
+    let info: { versionName: string; versionCode: number; size: number; builtAt: number; url: string } | null = null
+    try {
+      const meta = JSON.parse(
+        await readFile(join(dir, 'pi-studio-remote.apk.json'), 'utf8')
+      ) as Record<string, unknown>
+      const file = await stat(join(dir, 'pi-studio-remote.apk'))
+      const versionCode = Number(meta.versionCode)
+      if (file.isFile() && Number.isFinite(versionCode) && versionCode > 0) {
+        info = {
+          versionName: String(meta.versionName ?? ''),
+          versionCode,
+          size: file.size,
+          builtAt: Number(meta.builtAt) || 0,
+          url: '/app.apk'
+        }
+      }
+    } catch {
+      info = null
+    }
+    const local = Number(rawCode ?? '')
+    const known = rawCode !== null && rawCode.trim() !== '' && Number.isFinite(local) && local > 0
+    return {
+      desktop: app.getVersion(),
+      app: info,
+      // 只有拿到本机 versionCode 才谈得上「有没有新版」；网页端不带 code，只展示版本
+      hasUpdate: !!info && known && info.versionCode > local
+    }
+  }
+
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const path = url.pathname
@@ -473,6 +514,12 @@ export class RemoteServer {
         panes: this.backend.panes(),
         serverTime: Date.now()
       })
+      return
+    }
+
+    // 手机端「检查更新」：已配对的设备才能问，避免地址被扫到就知道版本
+    if (path === '/api/update' && req.method === 'GET') {
+      sendJson(res, 200, await this.updateInfo(url.searchParams.get('code')))
       return
     }
 

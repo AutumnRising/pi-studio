@@ -44,7 +44,9 @@ public class Api {
     public static final String KEY_BASE = "base_url";
     public static final String KEY_TOKEN = "token";
     public static final String KEY_CLIENT = "client_id";
-    public static final String APP_VERSION = "2.0.4";
+    public static final String APP_VERSION = "2.0.5";
+    /** 与 AndroidManifest 的 versionCode 保持一致；「检查更新」靠它判断服务器上的包是不是更新 */
+    public static final int APP_VERSION_CODE = 7;
 
     private static final int CONNECT_TIMEOUT = 15_000;
     private static final int READ_TIMEOUT = 30_000;
@@ -567,6 +569,11 @@ public class Api {
 
     public JSONObject live(String paneId) throws Failure {
         return parse(exec("GET", "/api/live?paneId=" + enc(paneId), null, 15_000));
+    }
+
+    /** 检查更新：带上本机 versionCode，服务端据此算出 hasUpdate */
+    public JSONObject update(int versionCode) throws Failure {
+        return parse(exec("GET", "/api/update?code=" + versionCode, null, READ_TIMEOUT));
     }
 
     public String open(String file, String cwd, String title) throws Failure {
