@@ -91,9 +91,16 @@ public class ChatScreen {
     /** 已点停止、等 pi 收敛；这期间按钮显示「停止中…」并禁用 */
     private boolean stopping;
     private boolean stick = true;
+    /** 当前滚动状态：只在用户拖动/惯性时判「是否贴底」，内容自己长高不算 */
+    private int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
     private String liveSignature = "";
+    /** 本地先顶上的那条用户消息：服务端列表里真出现了才撤，否则会「发完就消失」 */
     private String localText;
     private List<Uri> localImages;
+    private boolean localPending;
+    private int localBaseCount;
+    private long localSentAt;
+    private TextView jumpButton;
     private String messagesSignature = "";
     private Dialog uiDialog;
 
@@ -172,6 +179,28 @@ public class ChatScreen {
         content.addView(emptyView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        // 往上翻看历史时，输出还在往下走：给一个「回到底部」的入口，别去抢滚动位置
+        jumpButton = Ui.text(activity, "↓  最新", 12f, Ui.INK2, true);
+        jumpButton.setGravity(Gravity.CENTER);
+        jumpButton.setBackground(Ui.pressable(Ui.solid(Ui.SURFACE, Ui.dpf(activity, 16)), 0x0F000000));
+        jumpButton.setPadding(Ui.dp(activity, 12), Ui.dp(activity, 7), Ui.dp(activity, 12), Ui.dp(activity, 7));
+        jumpButton.setVisibility(View.GONE);
+        jumpButton.setClickable(true);
+        jumpButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                stick = true;
+                jumpButton.setVisibility(View.GONE);
+                scrollToBottom();
+            }
+        });
+        FrameLayout.LayoutParams jumpParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        jumpParams.gravity = Gravity.BOTTOM | Gravity.END;
+        jumpParams.bottomMargin = Ui.dp(activity, 12);
+        jumpParams.rightMargin = Ui.dp(activity, 16);
+        content.addView(jumpButton, jumpParams);
+
         root.addView(content, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // ---- 附件条 ----
@@ -247,13 +276,24 @@ public class ChatScreen {
         list.setAdapter(adapter);
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override
-            public void onScrollStateChanged(AbsListView view, int scrollState) {}
+            public void onScrollStateChanged(AbsListView view, int state) {
+                scrollState = state;
+                // 松手/惯性结束时再定一次位，别让「回到底部」按钮停在屏幕上
+                if (state == SCROLL_STATE_IDLE) {
+                    stick = nearBottom(view);
+                    updateJumpButton();
+                }
+            }
 
             @Override
             public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
-                // 用户往上翻的时候不要抢滚动位置
                 if (totalItemCount == 0) return;
-                stick = view.getLastVisiblePosition() >= totalItemCount - 2;
+                // 只有用户自己动手（拖动、惯性滑动）才判位置：
+                // 流式输出时最后一条在长高、比屏幕还高，若按几何位置随时判，会把「贴底」误判成「翻走了」
+                if (scrollState != SCROLL_STATE_IDLE) {
+                    stick = nearBottom(view);
+                    updateJumpButton();
+                }
             }
         });
 
@@ -283,6 +323,7 @@ public class ChatScreen {
         stopping = false;
         localText = null;
         localImages = null;
+        localPending = false;
         clearAttachments();
         input.setText("");
         titleView.setText(value == null ? "对话" : value.title);
@@ -316,19 +357,41 @@ public class ChatScreen {
                         .append(message.text.length()).append(message.timestamp).append(';');
             }
         }
-        boolean changed = !signature.toString().equals(messagesSignature)
-                || localText != null;
+        boolean signatureChanged = !signature.toString().equals(messagesSignature);
         messagesSignature = signature.toString();
-        if (!changed) return;
+        // pi 要等整轮结束才把这条用户消息交出来，所以本地占位必须自己撑着，
+        // 不能一收到消息列表就清掉（那正是「发完看不到、等结果才出现」的原因）
+        boolean resolved = pendingResolved(value);
+        if (!signatureChanged && !resolved) return;
 
         boolean atBottom = stick;
         messages.clear();
         if (value != null) messages.addAll(value);
-        localText = null;
-        localImages = null;
+        if (resolved) {
+            localText = null;
+            localImages = null;
+            localPending = false;
+        }
         adapter.notifyDataSetChanged();
         updateEmptyState();
         if (atBottom) scrollToBottom();
+        syncStick();
+    }
+
+    /** 服务端列表里是否已经有刚发的那条；没有就继续拿本地占位顶着 */
+    private boolean pendingResolved(List<Data.Msg> value) {
+        if (!localPending) return true;
+        if (value == null) return false;
+        if (value.size() > localBaseCount) return true;
+        for (Data.Msg message : value) {
+            if (!"user".equals(message.role)) continue;
+            // 只认发送之后的消息，别被历史上同文的旧消息骗到
+            if (message.timestamp > 0 && message.timestamp < localSentAt - 3000) continue;
+            if (localText != null && !localText.isEmpty() && localText.equals(message.text.trim())) return true;
+            if (localImages != null && !localImages.isEmpty() && !message.images.isEmpty()) return true;
+        }
+        // 兜底：一轮已经结束、列表还是没长，说明这条不会被回显，别永远挂个幽灵气泡
+        return !streaming && System.currentTimeMillis() - localSentAt > 60_000;
     }
 
     public void setLive(Data.Live value) {
@@ -346,6 +409,7 @@ public class ChatScreen {
         updateSubtitle();
         updateSendButton();
         if (atBottom) scrollToBottom();
+        syncStick();
     }
 
     public void setStreaming(boolean value) {
@@ -410,19 +474,25 @@ public class ChatScreen {
 
         localText = text;
         localImages = images;
+        localPending = true;
+        localBaseCount = messages.size();
+        localSentAt = System.currentTimeMillis();
+        stick = true;
         adapter.notifyDataSetChanged();
+        updateEmptyState();
         scrollToBottom();
+        updateJumpButton();
 
         input.setText("");
         attachments.clear();
         renderAttachments();
-        stick = true;
         listener.onSend(text, images);
     }
 
     public void onSendFailed(String text, List<Uri> images) {
         localText = null;
         localImages = null;
+        localPending = false;
         adapter.notifyDataSetChanged();
         if (input.getText().toString().trim().isEmpty() && text != null && !text.isEmpty()) {
             input.setText(text);
@@ -507,30 +577,87 @@ public class ChatScreen {
 
     // ---- 滚动 ----
 
+    /** 最后一条的下沿是否露出来了。按几何位置判断，而不是「最后一个可见 item 的索引」——
+     *  流式输出时最后一条常常比屏幕还高，用索引会把「翻到这条消息中间」误判成「在底部」。 */
+    private boolean nearBottom(AbsListView view) {
+        if (view.getChildCount() == 0) return true;
+        View last = view.getChildAt(view.getChildCount() - 1);
+        if (last == null) return true;
+        int limit = view.getHeight() - view.getPaddingBottom() + Ui.dp(activity, 24);
+        return last.getBottom() <= limit;
+    }
+
+    private void updateJumpButton() {
+        if (jumpButton == null) return;
+        jumpButton.setVisibility(!stick && adapter.getCount() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    /** 内容变过之后补判一次：最后一条缩回去、或者换了条更短的，本来就已经贴底了 */
+    private void syncStick() {
+        list.post(new Runnable() {
+            @Override
+            public void run() {
+                if (nearBottom(list)) stick = true;
+                updateJumpButton();
+            }
+        });
+    }
+
     private void scrollToBottom() {
         list.post(new Runnable() {
             @Override
             public void run() {
+                // 用户正在往上翻：只更新内容，别把他拽回底部
+                if (!stick) return;
                 if (adapter.getCount() == 0) return;
-                int lastIndex = adapter.getCount() - 1;
+                final int lastIndex = adapter.getCount() - 1;
                 if (list.getLastVisiblePosition() < lastIndex) {
+                    // 最后一条还没布局出来：先定位，等它量完高度再滚到它的末尾
                     list.setSelection(lastIndex);
+                    list.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            settleAtBottom(lastIndex);
+                        }
+                    });
                     return;
                 }
-                View last = list.getChildAt(list.getChildCount() - 1);
-                if (last == null) {
-                    list.setSelection(lastIndex);
-                    return;
-                }
-                int delta = last.getBottom() - (list.getHeight() - list.getPaddingBottom());
-                if (delta == 0) return;
-                if (Math.abs(delta) < list.getHeight() / 3) {
-                    list.scrollListBy(delta);
-                } else {
-                    list.smoothScrollBy(delta, 160);
-                }
+                settleAtBottom(lastIndex);
             }
         });
+    }
+
+    /** 把最后一条的下沿对齐到列表底部。setSelection 对超过一屏的 item 是顶对齐的，
+     *  所以定位之后还得按几何高度往下滚；一次 scrollListBy 只走到已布局的边界，
+     *  超长的消息要连着滚几趟才到底。 */
+    private void settleAtBottom(final int lastIndex) {
+        settleAtBottom(lastIndex, 0);
+    }
+
+    private void settleAtBottom(final int lastIndex, final int pass) {
+        View last = list.getChildAt(list.getChildCount() - 1);
+        if (last == null) {
+            list.setSelection(lastIndex);
+            return;
+        }
+        int delta = last.getBottom() - (list.getHeight() - list.getPaddingBottom());
+        if (delta == 0) {
+            stick = true;
+            updateJumpButton();
+            return;
+        }
+        if (delta > 0) list.scrollListBy(delta);
+        if (pass < 12) {
+            list.post(new Runnable() {
+                @Override
+                public void run() {
+                    settleAtBottom(lastIndex, pass + 1);
+                }
+            });
+            return;
+        }
+        stick = true;
+        updateJumpButton();
     }
 
     // ---- 更多菜单 ----
