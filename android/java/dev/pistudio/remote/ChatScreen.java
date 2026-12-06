@@ -903,7 +903,8 @@ public class ChatScreen {
         LinearLayout thinkBox;
         TextView thinkHead;
         TextView thinkBody;
-        TextView body;
+        LinearLayout body;
+        String bodySignature = "";
         TextView waiting;
         LinearLayout tools;
         LinearLayout images;
@@ -1143,7 +1144,8 @@ public class ChatScreen {
         holder.thinkBox.addView(holder.thinkBody);
         holder.card.addView(holder.thinkBox);
 
-        holder.body = Ui.text(activity, "", 15f, Ui.INK, false);
+        // 正文用容器而不是单个 TextView：表格要单独变成一个可横向滚动的视图
+        holder.body = Ui.column(activity);
         Ui.m(activity, holder.body, 0, 2, 0, 0);
         holder.card.addView(holder.body);
 
@@ -1190,17 +1192,10 @@ public class ChatScreen {
         if (hasText) {
             holder.body.setVisibility(View.VISIBLE);
             holder.waiting.setVisibility(View.GONE);
-            if (isLive) {
-                holder.body.setText(renderLiveText(text));
-            } else {
-                holder.body.setText(renderMessage(message));
-                holder.body.setOnLongClickListener(copyListener(isLive ? null : message, text));
-                // 正文只有几个字时命中面积太小，整张卡片一起接管长按
-                holder.card.setOnLongClickListener(copyListener(isLive ? null : message, text));
-            }
-
+            bindAssistantBody(holder, message, isLive, text);
         } else {
             holder.body.setVisibility(View.GONE);
+            holder.bodySignature = "";
             if (isLive) {
                 holder.waiting.setVisibility(View.VISIBLE);
                 holder.waiting.setText(liveData != null && liveData.thinking != null && !liveData.thinking.isEmpty()
@@ -1270,20 +1265,34 @@ public class ChatScreen {
         return message.rendered;
     }
 
-    private CharSequence renderLiveText(String text) {
-        CharSequence rendered = Markdown.render(activity, text, 15f, Ui.INK, true,
-                new Markdown.LinkHandler() {
-                    @Override
-                    public void open(String url) {
-                        listener.onOpenLink(url);
-                    }
-                });
-        android.text.SpannableStringBuilder withCaret = new android.text.SpannableStringBuilder(rendered);
-        int start = withCaret.length();
-        withCaret.append(" ▍");
-        withCaret.setSpan(new android.text.style.ForegroundColorSpan(Ui.BRAND), start, withCaret.length(),
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        return withCaret;
+    /**
+     * 助手正文：切成文本块与表格块。
+     *
+     * 内容没变就整块跳过重建——ListView 滚动会反复 bind 同一个 holder，
+     * 每次都 removeAllViews 再建一遍会明显掉帧。
+     */
+    private void bindAssistantBody(AssistantHolder holder, Data.Msg message, boolean isLive, String text) {
+        String signature = text.length() + ":" + text.hashCode() + (isLive ? ":live" : ":done");
+        if (!signature.equals(holder.bodySignature)) {
+            holder.bodySignature = signature;
+            int maxWidth = activity.getResources().getDisplayMetrics().widthPixels - Ui.dp(activity, 54);
+            // 生成中补一个光标，替代原来只有单 TextView 才能做的收尾标记
+            String source = isLive ? text + " ▍" : text;
+            Markdown.renderBody(activity, holder.body, source, 15f, Ui.INK,
+                    new Markdown.LinkHandler() {
+                        @Override
+                        public void open(String url) {
+                            listener.onOpenLink(url);
+                        }
+                    }, Math.max(maxWidth, Ui.dp(activity, 180)));
+        }
+        View.OnLongClickListener press = copyListener(isLive ? null : message, text);
+        holder.body.setOnLongClickListener(press);
+        for (int i = 0; i < holder.body.getChildCount(); i += 1) {
+            holder.body.getChildAt(i).setOnLongClickListener(press);
+        }
+        // 正文只有几个字时命中面积太小，整张卡片一起接管长按
+        holder.card.setOnLongClickListener(press);
     }
 
     private View.OnLongClickListener copyListener(final Data.Msg message, final String text) {
