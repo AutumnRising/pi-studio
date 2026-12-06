@@ -5,7 +5,7 @@ import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promi
 import { homedir, networkInterfaces } from 'node:os'
 import { request as httpsRequest } from 'node:https'
 import { basename, dirname, extname, isAbsolute, join, normalize } from 'node:path'
-import { shell } from 'electron'
+import { app, shell } from 'electron'
 import QRCode from 'qrcode'
 import type {
   AppSettings,
@@ -15,6 +15,8 @@ import type {
   RemoteCapabilityKind,
   RemoteConfig,
   RemoteDeviceInfo,
+  RemoteDirEntry,
+  RemoteDirListing,
   RemoteFileContent,
   RemoteFileEntry,
   RemoteFileList,
@@ -125,6 +127,8 @@ interface RemoteDeps {
   newSession: (projectId: string) => Promise<RemoteUiResult>
   /** 请桌面渲染进程关掉一个打开中的对话 */
   closePane: (paneId: string) => Promise<RemoteUiResult>
+  /** 请桌面渲染进程把一个磁盘文件夹登记成项目（桌面侧的侧边栏也会立刻多出这一项） */
+  createProject: (path: string, name?: string) => Promise<RemoteProjectInfo>
 }
 
 interface LiveState {
@@ -243,7 +247,10 @@ export class RemoteManager {
       terminalRun: (line) => this.terminal.run(line),
       terminalStop: () => this.terminal.stop(),
       terminalClear: () => this.terminal.clear(),
-      touch: (deviceId) => this.devices.touch(deviceId)
+      touch: (deviceId) => this.devices.touch(deviceId),
+      dirs: (path) => this.dirs(path),
+      makeDir: (path, name) => this.makeDir(path, name),
+      createProject: (input) => this.createProject(input)
     })
     this.tunnel = new CloudflaredTunnel({
       onChange: () => {
@@ -1464,6 +1471,108 @@ export class RemoteManager {
   }
 
   /** 空路径 → 项目根列表；否则列目录 */
+  /**
+   * 「绑定磁盘文件夹」的目录浏览：只读文件夹名，不读任何文件内容。
+   * 空路径返回起始页（用户目录 / 桌面 / 文档 / 下载 / 各盘符）。
+   */
+  private async dirs(rawPath: unknown): Promise<RemoteDirListing> {
+    const wanted = String(rawPath ?? '').trim()
+    if (!wanted) return { path: '', entries: RemoteManager.startPlaces() }
+    if (!isAbsolute(wanted)) throw new Error('需要绝对路径，例如 E:\\work\\demo')
+    const target = normalize(wanted)
+    const info = await stat(target).catch(() => null)
+    if (!info) throw new Error('这个目录不存在了')
+    if (!info.isDirectory()) throw new Error('这个路径是文件，不是文件夹')
+    const dirents = await readdir(target, { withFileTypes: true }).catch(() => null)
+    if (!dirents) throw new Error('系统不允许读取这个目录')
+    const entries: RemoteDirEntry[] = []
+    for (const dirent of dirents) {
+      if (!dirent.isDirectory()) continue
+      if (RemoteManager.hiddenDir(dirent.name)) continue
+      entries.push({ name: dirent.name, path: join(target, dirent.name) })
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name, 'zh'))
+    const parent = dirname(target)
+    return { path: target, parent: parent === target ? undefined : parent, entries }
+  }
+
+  /** 在当前目录下新建文件夹，回最新列表，手机端建完就能直接进去 */
+  private async makeDir(rawDir: unknown, rawName: unknown): Promise<RemoteDirListing> {
+    const dir = String(rawDir ?? '').trim()
+    const name = String(rawName ?? '').trim()
+    if (!isAbsolute(dir)) throw new Error('需要绝对路径')
+    if (!name) throw new Error('名称不能为空')
+    if (name === '.' || name === '..' || /[\\/:*?"<>|]/.test(name)) {
+      throw new Error('名称里不能有 \\ / : * ? " < > | 这些字符')
+    }
+    if (name.length > 80) throw new Error('名称太长了，80 个字以内')
+    const target = normalize(dir)
+    const info = await stat(target).catch(() => null)
+    if (!info?.isDirectory()) throw new Error('要建在哪一级？先进入一个目录')
+    try {
+      await mkdir(join(target, name))
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EEXIST') throw new Error('这里已经有一个同名文件夹了')
+      throw new Error(`新建失败：${(error as Error).message}`)
+    }
+    return this.dirs(target)
+  }
+
+  /** 把一个已存在的文件夹登记成项目；桌面渲染进程那边加完，侧边栏立刻就有 */
+  private async createProject(input: { path?: unknown; name?: unknown }): Promise<RemoteProjectInfo> {
+    const wanted = String(input?.path ?? '').trim()
+    if (!wanted) throw new Error('缺少文件夹路径')
+    if (!isAbsolute(wanted)) throw new Error('需要绝对路径，例如 E:\\work\\demo')
+    const target = normalize(wanted)
+    const info = await stat(target).catch(() => null)
+    if (!info) throw new Error('这个文件夹不存在，先把路径建出来')
+    if (!info.isDirectory()) throw new Error('这个路径是文件，不是文件夹')
+    const name = String(input?.name ?? '').trim().slice(0, 60)
+    return this.deps.createProject(target, name || undefined)
+  }
+
+  /** 起始页：常用位置 + 盘符；只放确实存在的 */
+  private static startPlaces(): RemoteDirEntry[] {
+    const places: RemoteDirEntry[] = []
+    const seen = new Set<string>()
+    const push = (name: string, path: string, hint?: string): void => {
+      if (!path || !existsSync(path)) return
+      const key = normalize(path).toLowerCase()
+      if (seen.has(key)) return
+      seen.add(key)
+      places.push({ name, path, hint })
+    }
+    // 走 Electron 的 known folders：桌面/文档被 OneDrive 重定向时也能拿到真路径
+    const known = (key: 'home' | 'desktop' | 'documents' | 'downloads'): string => {
+      try {
+        return app.getPath(key)
+      } catch {
+        return ''
+      }
+    }
+    const home = known('home') || homedir()
+    push('用户目录', home)
+    push('桌面', known('desktop'), '常用')
+    push('文档', known('documents'), '常用')
+    push('下载', known('downloads'), '常用')
+    if (process.platform === 'win32') {
+      for (const letter of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
+        const root = `${letter}:\\`
+        if (existsSync(root)) places.push({ name: root, path: root, hint: '磁盘' })
+      }
+    } else {
+      push('根目录', '/')
+    }
+    return places
+  }
+
+  /** 目录浏览时藏掉这些：系统目录、隐藏目录（.git 之类），免得翻半天点不动 */
+  private static hiddenDir(name: string): boolean {
+    if (name.startsWith('.') || name.startsWith('$')) return true
+    return name === 'System Volume Information' || name === 'node_modules'
+  }
+
   private async listFiles(rawPath: unknown): Promise<RemoteFileList> {
     const wanted = String(rawPath ?? '').trim()
     if (!wanted) {

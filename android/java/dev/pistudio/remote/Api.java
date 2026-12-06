@@ -44,9 +44,9 @@ public class Api {
     public static final String KEY_BASE = "base_url";
     public static final String KEY_TOKEN = "token";
     public static final String KEY_CLIENT = "client_id";
-    public static final String APP_VERSION = "2.1.0";
+    public static final String APP_VERSION = "2.1.1";
     /** 与 AndroidManifest 的 versionCode 保持一致；「检查更新」靠它判断服务器上的包是不是更新 */
-    public static final int APP_VERSION_CODE = 12;
+    public static final int APP_VERSION_CODE = 13;
 
     private static final int CONNECT_TIMEOUT = 15_000;
     private static final int READ_TIMEOUT = 30_000;
@@ -650,6 +650,45 @@ public class Api {
             throw new Failure(0, "分叉参数错误");
         }
         return post("/api/session/fork", body, 30_000);
+    }
+
+    // ---- 项目：手机自己绑定磁盘文件夹 ----
+
+    public Data.DirListing listDirs(String path) throws Failure {
+        String query = path == null || path.isEmpty() ? "" : "?path=" + enc(path);
+        return Data.dirListing(parse(exec("GET", "/api/dirs" + query, null, 20_000)));
+    }
+
+    public Data.DirListing makeDir(String dir, String name) throws Failure {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("path", dir);
+            body.put("name", name);
+        } catch (Exception error) {
+            throw new Failure(0, "新建文件夹参数错误");
+        }
+        return Data.dirListing(post("/api/dir/mkdir", body, 20_000));
+    }
+
+    /** 把一个已存在的磁盘文件夹登记成电脑上的项目 */
+    public Data.Project createProject(String path, String name) throws Failure {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("path", path);
+            if (name != null && !name.isEmpty()) body.put("name", name);
+        } catch (Exception error) {
+            throw new Failure(0, "绑定项目参数错误");
+        }
+        JSONObject result = post("/api/project/create", body, 30_000);
+        Data.Project project = new Data.Project();
+        if (result != null) {
+            project.id = result.optString("id", "");
+            project.name = result.optString("name", "");
+            project.path = result.optString("path", path);
+            project.archived = result.optBoolean("archived", false);
+        }
+        if (project.id.isEmpty()) throw new Failure(0, "电脑端没有返回项目");
+        return project;
     }
 
     // ---- 第二批：项目面（文件） ----

@@ -90,6 +90,8 @@ interface AppState {
   setCapabilityGroup: (group: 'skills' | 'plugins' | 'mcp', enabled: boolean) => Promise<void>
   openProject: (project: Project) => Promise<void>
   addProject: () => Promise<void>
+  /** 把一个已知的磁盘路径直接登记成项目（手机端绑定时用，不弹选择框） */
+  adoptProject: (path: string) => Promise<Project>
   /** 重命名项目：只改 Pi Studio 的显示名，不动文件夹 */
   renameProject: (id: string, name: string) => Promise<void>
   archiveProject: (id: string, archived?: boolean) => Promise<void>
@@ -608,6 +610,15 @@ export const useApp = create<AppState>((set, get) => ({
     await get().refreshSessions()
     get().toast('success', `已添加项目 ${project.name}`)
     void get().refreshCapabilities()
+  },
+
+  adoptProject: async (path) => {
+    const project = await window.piStudio.projects.add(path)
+    set((state) => ({
+      projects: [project, ...state.projects.filter((p) => p.id !== project.id)]
+    }))
+    void get().refreshCapabilities()
+    return project
   },
 
   renameProject: async (id, name) => {

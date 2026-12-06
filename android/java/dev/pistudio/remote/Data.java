@@ -511,6 +511,38 @@ public final class Data {
         return out;
     }
 
+    /** 「绑定磁盘文件夹」里的一个目录 */
+    public static class DirEntry {
+        public String name = "";
+        public String path = "";
+        public String hint = "";
+    }
+
+    public static class DirListing {
+        public String path = "";
+        public String parent = "";
+        public final List<DirEntry> entries = new ArrayList<>();
+    }
+
+    public static DirListing dirListing(JSONObject object) {
+        DirListing out = new DirListing();
+        if (object == null) return out;
+        out.path = object.optString("path", "");
+        out.parent = object.optString("parent", "");
+        JSONArray entries = object.optJSONArray("entries");
+        if (entries == null) return out;
+        for (int i = 0; i < entries.length(); i += 1) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item == null) continue;
+            DirEntry entry = new DirEntry();
+            entry.name = item.optString("name", "");
+            entry.path = item.optString("path", "");
+            entry.hint = item.optString("hint", "");
+            if (!entry.path.isEmpty()) out.entries.add(entry);
+        }
+        return out;
+    }
+
     public static FileContent fileContent(JSONObject object) {
         FileContent out = new FileContent();
         if (object == null) return out;

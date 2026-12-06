@@ -112,6 +112,15 @@ export function App(): React.JSX.Element {
         await useApp.getState().closePane(paneId)
         return { ok: true, paneId }
       }
+      if (action.action === 'add-project') {
+        if (!action.path) return { ok: false, error: '缺少文件夹路径' }
+        const project = await useApp.getState().adoptProject(action.path)
+        // 回执的 id 由 preload 改写成动作 id，主进程按路径回查项目
+        if (action.name && action.name !== project.name) {
+          await useApp.getState().renameProject(project.id, action.name)
+        }
+        return { ok: true }
+      }
       return { ok: false, error: '不支持的操作' }
     })
   }, [])

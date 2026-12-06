@@ -16,6 +16,9 @@ import type {
   RemoteFileContent,
   RemoteFileEntry,
   RemoteFileList,
+  RemoteDirEntry,
+  RemoteDirListing,
+  RemoteProjectInfo,
   RemoteUiResult,
   PiRecord
 } from '@shared/types'
@@ -45,7 +48,9 @@ const MANAGE_ROUTES = new Set([
   '/api/pane/close',
   '/api/pane-model',
   '/api/capability',
-  '/api/settings'
+  '/api/settings',
+  '/api/dir/mkdir',
+  '/api/project/create'
 ])
 
 /** pi RPC 的图片块：{ type:'image', data: base64, mimeType } */
@@ -119,6 +124,14 @@ export interface RemoteBackend {
   }): Promise<RemoteCapabilities>
   settings(): Promise<RemoteSettings>
   updateSettings(patch: Partial<RemoteSettings>): Promise<RemoteSettings>
+
+  // —— 项目：手机自己绑定磁盘文件夹 ——
+  /** 逐级浏览磁盘目录（只列文件夹），用于「绑定磁盘文件夹」 */
+  dirs(path: string): Promise<RemoteDirListing>
+  /** 在当前目录下新建一个文件夹（绑定项目时顺手建目录用） */
+  makeDir(path: string, name: string): Promise<RemoteDirListing>
+  /** 把一个已存在的磁盘文件夹登记成项目（已在项目列表里就复用） */
+  createProject(input: { path: string; name?: string }): Promise<RemoteProjectInfo>
 
   // —— 第二批：项目面（文件） ——
   listFiles(path: string): Promise<RemoteFileList>
@@ -727,6 +740,32 @@ export class RemoteServer {
           sendJson(res, 200, { ok: true })
           return
         }
+        if (path === '/api/dir/mkdir') {
+          const dir = String(body.path ?? '').trim()
+          const name = String(body.name ?? '').trim()
+          if (!dir || !name) {
+            sendJson(res, 400, { error: '缺少目录或名称' })
+            return
+          }
+          sendJson(res, 200, await this.backend.makeDir(dir, name))
+          return
+        }
+        if (path === '/api/project/create') {
+          const target = String(body.path ?? '').trim()
+          if (!target) {
+            sendJson(res, 400, { error: '缺少文件夹路径' })
+            return
+          }
+          sendJson(
+            res,
+            200,
+            await this.backend.createProject({
+              path: target,
+              name: typeof body.name === 'string' ? body.name : undefined
+            })
+          )
+          return
+        }
         if (path === '/api/session/fork') {
           const file = String(body.file ?? '').trim()
           const role = body.role === 'assistant' ? 'assistant' : 'user'
@@ -786,6 +825,24 @@ export class RemoteServer {
         sendJson(res, 400, { error: error instanceof Error ? error.message : '操作失败' })
         return
       }
+    }
+
+    // ——— 绑定磁盘文件夹：只列文件夹名，归管理权限，读也不放行 ———
+    if (path === '/api/dirs' && req.method === 'GET') {
+      if (!this.backend.can('manage')) {
+        sendJson(res, 403, { error: '手机没有管理权限：请在电脑上打开 设置 → 手机接入 → 手机权限' })
+        return
+      }
+      if (this.limited(this.manageHits, device.id, 120, 60_000)) {
+        sendJson(res, 429, { error: '操作过于频繁，请稍后再试' })
+        return
+      }
+      try {
+        sendJson(res, 200, await this.backend.dirs(url.searchParams.get('path') ?? ''))
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : '读不到这个目录' })
+      }
+      return
     }
 
     // ——— 第二批：项目面。文件读写一律要 files 权限，读也不放行 ———

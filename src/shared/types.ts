@@ -620,18 +620,39 @@ export interface RemoteLibrary {
 }
 
 /**
+ * 手机端「绑定磁盘文件夹」用的目录列表：只列文件夹名，不读文件内容。
+ * path 为空串表示在起始页（常用位置 + 盘符）。
+ */
+export interface RemoteDirListing {
+  path: string
+  parent?: string
+  entries: RemoteDirEntry[]
+}
+
+export interface RemoteDirEntry {
+  name: string
+  path: string
+  /** 起始页的条目标注一下落在哪（例如 `C:\` 或 `用户目录`） */
+  hint?: string
+}
+
+/**
  * 主进程请求桌面渲染进程执行的动作。
- * 手机只能触发「打开已有会话」「新建对话」，真正的 pi 进程仍由渲染进程按既有路径拉起。
+ * 手机只能触发「打开已有会话」「新建对话」「关窗口」「加项目」，真正的 pi 进程仍由渲染进程按既有路径拉起。
  */
 export interface RemoteUiAction {
   id: string
-  action: 'open-session' | 'new-session' | 'close-pane'
+  action: 'open-session' | 'new-session' | 'close-pane' | 'add-project'
   cwd?: string
   file?: string
   title?: string
   projectId?: string
   /** close-pane：要关掉的桌面端对话 */
   paneId?: string
+  /** add-project：要绑定成项目的磁盘文件夹（已由主进程确认存在） */
+  path?: string
+  /** add-project：项目显示名，留空则用文件夹名 */
+  name?: string
 }
 
 export interface RemoteUiResult {

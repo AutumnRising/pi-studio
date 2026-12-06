@@ -57,6 +57,7 @@ public class MainActivity extends Activity {
     private ChatScreen chat;
     private Files files;
     private Terminal terminal;
+    private DirPicker dirs;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<Data.Pane> panes = new ArrayList<>();
@@ -64,6 +65,8 @@ public class MainActivity extends Activity {
 
     private boolean connected;
     private boolean syncing;
+    /** 电脑授予的管理权限；关掉时「新建对话 / 绑定文件夹」等入口只提示不执行 */
+    private boolean manageAllowed = true;
     private boolean libraryLoading;
     private volatile boolean polling;
     private boolean eventsRunning;
@@ -270,10 +273,24 @@ public class MainActivity extends Activity {
         });
         root.addView(terminal.view(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        dirs = new DirPicker(this, api, new DirPicker.Listener() {
+            @Override
+            public void onCancel() {
+                showHome();
+            }
+
+            @Override
+            public void onPicked(String path) {
+                bindProject(path);
+            }
+        });
+        root.addView(dirs.view(), new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         chat.view().setVisibility(View.GONE);
         connect.view().setVisibility(View.GONE);
         files.view().setVisibility(View.GONE);
         terminal.view().setVisibility(View.GONE);
+        dirs.view().setVisibility(View.GONE);
 
         home.setDevice(api.deviceName(), api.hostLabel());
         home.setConnected(false);
@@ -330,6 +347,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (dirs.view().getVisibility() == View.VISIBLE) {
+            if (dirs.back()) return;
+            showHome();
+            return;
+        }
         if (terminal.view().getVisibility() == View.VISIBLE) {
             if (terminal.back()) return;
             showHome();
@@ -367,6 +389,7 @@ public class MainActivity extends Activity {
         chat.view().setVisibility(View.GONE);
         connect.view().setVisibility(View.GONE);
         home.view().setVisibility(View.GONE);
+        dirs.view().setVisibility(View.GONE);
         files.view().setVisibility(View.VISIBLE);
         if (files.currentDir().isEmpty()) files.load("");
     }
@@ -376,6 +399,7 @@ public class MainActivity extends Activity {
         connect.view().setVisibility(View.GONE);
         files.view().setVisibility(View.GONE);
         home.view().setVisibility(View.GONE);
+        dirs.view().setVisibility(View.GONE);
         terminal.view().setVisibility(View.VISIBLE);
         terminal.onShow();
     }
@@ -387,6 +411,7 @@ public class MainActivity extends Activity {
         connect.view().setVisibility(View.GONE);
         files.view().setVisibility(View.GONE);
         terminal.view().setVisibility(View.GONE);
+        dirs.view().setVisibility(View.GONE);
         home.view().setVisibility(View.VISIBLE);
         connectFromHome = false;
     }
@@ -398,6 +423,7 @@ public class MainActivity extends Activity {
         chat.dismissDialogs();
         chat.view().setVisibility(View.GONE);
         home.view().setVisibility(View.GONE);
+        dirs.view().setVisibility(View.GONE);
         connect.view().setVisibility(View.VISIBLE);
         connect.setBusy(false);
         connect.setError(message);
@@ -417,6 +443,7 @@ public class MainActivity extends Activity {
         terminal.view().setVisibility(View.GONE);
         home.view().setVisibility(View.GONE);
         connect.view().setVisibility(View.GONE);
+        dirs.view().setVisibility(View.GONE);
         chat.view().setVisibility(View.VISIBLE);
         pollCurrent(true);
     }
@@ -900,6 +927,7 @@ public class MainActivity extends Activity {
                             : device.optString("name", api.deviceName());
                     JSONObject perms = state.optJSONObject("permissions");
                     final boolean canManage = perms == null || perms.optBoolean("manage", true);
+                    manageAllowed = canManage;
                     final boolean canFiles = perms != null && perms.optBoolean("files", false);
                     final boolean canTerminal = perms != null && perms.optBoolean("terminal", false);
                     runOnUiThread(new Runnable() {
@@ -1250,9 +1278,23 @@ public class MainActivity extends Activity {
     }
 
     private void newChat() {
+        if (!manageAllowed) {
+            Ui.toast(this, "没有管理权限：请在电脑上打开 设置 → 手机接入 → 手机权限");
+            return;
+        }
         if (libraryProjects.isEmpty()) {
             loadLibrary();
-            Ui.toast(this, "正在读取项目列表，稍后再点一次");
+            new AlertDialog.Builder(this)
+                    .setTitle("还没有项目")
+                    .setMessage("电脑上还没有添加过项目。你可以直接把磁盘上的一个文件夹绑定成项目，以后就在这里面对它开对话。")
+                    .setPositiveButton("绑定磁盘文件夹", new android.content.DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(android.content.DialogInterface dialogInterface, int which) {
+                            showDirPicker();
+                        }
+                    })
+                    .setNegativeButton("知道了", null)
+                    .show();
             return;
         }
         String[] names = new String[libraryProjects.size()];
@@ -1268,8 +1310,55 @@ public class MainActivity extends Activity {
                         createSession(libraryProjects.get(which));
                     }
                 })
+                .setPositiveButton("绑定磁盘文件夹", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialogInterface, int which) {
+                        showDirPicker();
+                    }
+                })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /** 打开目录选择页，选定后由 bindProject 登记成电脑上的项目 */
+    private void showDirPicker() {
+        terminal.onHide();
+        terminal.view().setVisibility(View.GONE);
+        chat.view().setVisibility(View.GONE);
+        connect.view().setVisibility(View.GONE);
+        files.view().setVisibility(View.GONE);
+        home.view().setVisibility(View.GONE);
+        dirs.view().setVisibility(View.VISIBLE);
+        dirs.load("");
+    }
+
+    /** 把一个磁盘文件夹登记成项目，绑完直接在里面开一个新对话 */
+    private void bindProject(final String path) {
+        Ui.toast(this, "正在绑定…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final Data.Project project = api.createProject(path, null);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Ui.toast(MainActivity.this, "已绑定项目「" + project.name + "」");
+                            loadLibrary();
+                            showHome();
+                            createSession(project);
+                        }
+                    });
+                } catch (final Api.Failure failure) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Ui.toast(MainActivity.this, failure.getMessage());
+                        }
+                    });
+                }
+            }
+        }, "pi-bind-project").start();
     }
 
     private void createSession(final Data.Project project) {

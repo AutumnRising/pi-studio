@@ -943,7 +943,21 @@ async function main(): Promise<void> {
     listSessions: () => listSessions(),
     openSession: (input) => requestRenderer({ action: 'open-session', ...input }),
     newSession: (projectId) => requestRenderer({ action: 'new-session', projectId }),
-    closePane: (paneId) => requestRenderer({ action: 'close-pane', paneId }, 20_000)
+    closePane: (paneId) => requestRenderer({ action: 'close-pane', paneId }, 20_000),
+    createProject: async (path, name) => {
+      const result = await requestRenderer({ action: 'add-project', path, name })
+      if (!result.ok) throw new Error(result.error || '电脑端没有添加这个项目')
+      // 回执里的 id 是动作 id，不是项目 id：按路径把它查回来
+      const wanted = pathKey(path)
+      const project = (await getProjects()).find((item) => pathKey(item.path) === wanted)
+      if (!project) throw new Error('项目加上了，但读不到它的记录')
+      return {
+        id: project.id,
+        name: project.name,
+        path: project.path,
+        archived: project.archived
+      }
+    }
   })
   void remoteManager.init()
   terminalManager = new TerminalManager(() => mainWindow?.webContents ?? null)
