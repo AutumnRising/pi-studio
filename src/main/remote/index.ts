@@ -1319,8 +1319,48 @@ export class RemoteManager {
       timestamp: input.timestamp,
       text: input.text
     })
+    // 分叉出来的会话沿用原名，列表里两条一模一样根分不出谁是谁 → 自动补编号
+    const title = await this.numberForkedSession(file, result.file, result.title)
     this.libraryCache = null
-    return { file: result.file, title: result.title }
+    return { file: result.file, title }
+  }
+
+  /**
+   * 给分叉出来的会话起「原名 2」这种编号名（GPI → GPI 2 → GPI 3）。
+   *
+   * 只在**同一个项目**里比号，不跨项目抢；从「GPI 2」再分叉要得到「GPI 3」，
+   * 所以先剥掉尾号拿到词干，再取同词干里最大的号 +1。
+   * 算不出来就保持原名 —— 编号是锦上添花，不能把分叉本身搞失败。
+   */
+  private async numberForkedSession(from: string, to: string, fallback: string): Promise<string> {
+    try {
+      const sessions = await this.deps.listSessions()
+      const source = sessions.find((item) => item.file === from)
+      const base = String(source?.title || fallback || '').trim()
+      if (!base) return fallback
+      const stem = base.replace(/\s+\d+$/u, '') || base
+      const taken = new Set(
+        sessions
+          .filter((item) => item.file !== to && item.cwd === (source?.cwd ?? ''))
+          .map((item) => String(item.title || '').trim())
+      )
+      let max = 1
+      for (const name of taken) {
+        const m = /^(.*)\s+(\d+)$/u.exec(name)
+        if (m && m[1].trim() === stem) max = Math.max(max, Number(m[2]) || 1)
+        else if (name === stem) max = Math.max(max, 1)
+      }
+      let n = max + 1
+      let name = `${stem} ${n}`
+      while (taken.has(name)) {
+        n += 1
+        name = `${stem} ${n}`
+      }
+      await appendSessionName(to, name)
+      return name
+    } catch {
+      return fallback
+    }
   }
 
   /** 每个打开着的会话实际可选的模型与思考等级，直接问 pi，不自己猜 */
