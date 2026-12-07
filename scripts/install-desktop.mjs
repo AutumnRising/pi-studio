@@ -12,7 +12,12 @@
  *   node scripts/install-desktop.mjs                  # 找 dist / dist-local* 里最新的 Setup 包
  *   node scripts/install-desktop.mjs --installer=dist/Pi-Studio-Setup-0.1.15.exe
  *   node scripts/install-desktop.mjs --kill --launch  # 停掉正在跑的老进程，装完重新打开
+ *   node scripts/install-desktop.mjs --wait --launch  # 不动进程，等你自己关掉应用再装（见下）
  *   node scripts/install-desktop.mjs --dry-run        # 只报告，不动任何东西
+ *
+ * --wait 是给「升级命令就跑在 Pi Studio 里面」这种情形用的（应用里开的会话就是子进程，
+ * 一 --kill 把自己也带走，安装做到一半没人接着跑）。在应用外面把这条命令挂着，
+ * 用户什么时候关应用，它什么时候接着装；装完 --launch 重新打开。
  *
  * 只覆盖程序文件，不碰 %APPDATA%\pi-studio（配置、会话、手机配对记录都在那儿）。
  */
@@ -32,6 +37,7 @@ const opt = (name) => {
 }
 const DRY = has('dry-run')
 const KILL = has('kill')
+const WAIT = has('wait')
 const LAUNCH = has('launch')
 
 /** PowerShell 输出里有中文路径，统一按 UTF8 取，否则拿到的是乱码 */
@@ -80,6 +86,10 @@ const wantVersion = path.basename(installer).replace(/^Pi-Studio-Setup-/i, '').r
 // —— 2. 本机装在哪、装的是哪一版 ——
 
 function installed() {
+  // 注意：这段走的是 `powershell -Command "…"`，**脚本里不能写 `#` 注释** ——
+  // 换行在命令行传递过程中会被压掉，`#` 会把后面整段脚本全吞（表现为输出全空、也不报错）。
+  // 安装器自己探测目录看的是 HKCU\Software\<APP_GUID>\InstallLocation，卸载项里那份常是空的
+  // （静默安装不写），所以把前者也读出来一并核对。
   const text = ps(`
     $k = Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* |
       Where-Object { $_.DisplayName -like 'Pi Studio*' } | Select-Object -First 1
@@ -92,11 +102,20 @@ function installed() {
     }
     "VER=" + $k.DisplayVersion
     "DIR=" + $dir
+    $g = $k.PSChildName
+    "LOC=" + (Get-ItemProperty "HKCU:\\Software\\$g" -ErrorAction SilentlyContinue).InstallLocation
   `)
   const ver = /VER=(.*)/.exec(text)?.[1]?.trim() || ''
   const dir = /DIR=(.*)/.exec(text)?.[1]?.trim() || ''
+  const loc = /LOC=(.*)/.exec(text)?.[1]?.trim() || ''
   if (!ver) return null
-  return { version: ver, dir: dir.replace(/\\+$/, ''), exe: path.join(dir, 'Pi Studio.exe') }
+  return {
+    version: ver,
+    dir: dir.replace(/\\+$/, ''),
+    exe: path.join(dir, 'Pi Studio.exe'),
+    // 安装器认目录就靠这个；空着就说明下次升级会退回默认目录（历史上就这么把 D 盘装到 C 盘）
+    registered: loc
+  }
 }
 
 /** 内嵌手机包是哪一版——装完必须核对，桌面端 /app.apk 与「检查更新」读的就是它 */
@@ -117,6 +136,12 @@ const before = installed()
 console.log(`安装包  ${path.relative(ROOT, installer)}  ${wantVersion}`)
 console.log(`已安装  ${before ? `${before.version}  @ ${before.dir}` : '（没装过）'}`)
 if (before) console.log(`内嵌手机包  ${bundledApk(path.join(before.dir, 'resources', 'app.asar')) || '读不到'}`)
+if (before) {
+  console.log(
+    `安装记录  InstallLocation=[${before.registered || '空'}]` +
+      (before.registered ? '' : '  ← 安装器探测不到，下次升级会退回默认目录')
+  )
+}
 
 // 同号不同内容的情形很常见（改了手机端就重打），所以不是报错，是要一句确认
 if (before && before.version === wantVersion && !has('force')) {
@@ -140,8 +165,19 @@ if (pids.length) {
   console.log(`\n正在运行：PID ${pids.join(', ')}`)
   if (DRY) {
     console.log('  --dry-run：不动它')
+  } else if (WAIT) {
+    // 不主动杀：调用方可能就跑在这个应用里，一杀就把安装命令自己也带走了。
+    // 等用户自己关应用（关掉那一刻应用里的会话也会结束），关完接着装。
+    console.log('  --wait：不主动结束进程，等你自己关掉 Pi Studio（应用里开着的会话会一起结束）')
+    for (let tick = 1; ; tick += 1) {
+      const left = runningPids(before?.dir).split(/\s+/).filter(Boolean)
+      if (!left.length) break
+      if (tick % 15 === 1) console.log(`  还在跑（${left.join(', ')}），等着…`)
+      spawnSync('powershell', ['-NoProfile', '-Command', 'Start-Sleep -Seconds 1'], { windowsHide: true })
+    }
+    console.log('  已退出')
   } else if (!KILL) {
-    fail('应用正在运行，装会撞「文件被占用」。确认可以关掉就加 --kill（只结束上面这几个 PID）')
+    fail('应用正在运行，装会撞「文件被占用」。确认可以关掉就加 --kill（只结束上面这几个 PID），或者加 --wait 等自己关')
   } else {
     // 先 WM_CLOSE 让它自己退出（有未存的东西还有机会落盘），等不动再强杀同一批 PID
     for (const pid of pids) spawnSync('taskkill', ['/PID', pid], { windowsHide: true })

@@ -29,6 +29,8 @@
 !macro customInit
   Push $0
   Push $1
+  Push $2
+  Push $3
 
   StrCpy $1 ""
 
@@ -67,11 +69,64 @@
       ${EndIf}
     ${EndIf}
 
+    # ③ 还没找到就去卸载项里找。静默安装（/S）不走"安装模式页"，electron-builder
+    #    就不写 InstallLocation（实测：静默装的 0.1.17 什么都没记，下次 GUI 升级探测不到，
+    #    把 D 盘的安装装到 C 盘去了），但卸载项一定会写。
+    #    DisplayIcon 格式固定是 `$INSTDIR\${APP_EXECUTABLE_FILENAME},0`，
+    #    尾巴长度用 StrLen 在运行期算（${#DEFINE} 不可用，`"\"` 会吃掉引号，
+    #    `"\\"` 在 NSIS 里是两个反斜杠），砍掉就是安装目录；然则拿 FileExists 卡一道，
+    #    对不上就当没找到，宁可退回默认目录也不能把安装引到乱路径。
+    ${If} $1 == ""
+      ReadRegStr $2 HKCU "${UNINSTALL_REGISTRY_KEY}" InstallLocation
+      ${If} $2 != ""
+        ${If} ${FileExists} "$2\${APP_EXECUTABLE_FILENAME}"
+          StrCpy $1 "$2"
+        ${EndIf}
+      ${EndIf}
+
+      ${If} $1 == ""
+        ReadRegStr $2 HKCU "${UNINSTALL_REGISTRY_KEY}" DisplayIcon
+        ${If} $2 == ""
+          ReadRegStr $2 HKCU "${PISTUDIO_LEGACY_UNINSTALL_KEY}" DisplayIcon
+        ${EndIf}
+        ${If} $2 != ""
+          StrLen $3 "\${APP_EXECUTABLE_FILENAME},0"
+          IntOp $3 0 - $3
+          StrCpy $2 "$2" $3
+          ${Unless} ${FileExists} "$2\${APP_EXECUTABLE_FILENAME}"
+            # 不带 ",0" 的老写法，再试一次
+            ReadRegStr $2 HKCU "${UNINSTALL_REGISTRY_KEY}" DisplayIcon
+            ${If} $2 == ""
+              ReadRegStr $2 HKCU "${PISTUDIO_LEGACY_UNINSTALL_KEY}" DisplayIcon
+            ${EndIf}
+            StrLen $3 "\${APP_EXECUTABLE_FILENAME}"
+            IntOp $3 0 - $3
+            StrCpy $2 "$2" $3
+          ${EndUnless}
+          ${If} ${FileExists} "$2\${APP_EXECUTABLE_FILENAME}"
+            StrCpy $1 "$2"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+
+      ${If} $1 != ""
+        WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "$1"
+        !ifndef INSTALL_MODE_PER_ALL_USERS
+          !ifndef ONE_CLICK
+            StrCpy $hasPerUserInstallation "1"
+            StrCpy $perUserInstallationFolder "$1"
+          !endif
+        !endif
+      ${EndIf}
+    ${EndIf}
+
     ${If} $1 != ""
       StrCpy $INSTDIR $1
     ${EndIf}
   ${EndIf}
 
+  Pop $3
+  Pop $2
   Pop $1
   Pop $0
 !macroend
@@ -81,6 +136,13 @@
 # 只在旧安装目录 == 本次安装目录时删，避免误删装在别处的另一份。
 !macro customInstall
   Push $0
+
+  # 把安装目录写进注册表两条路径。静默安装不走"安装模式页"，electron-builder 只在
+  # 那一页的 leave 里写 InstallLocation，于是 /S 装完注册表里查不到安装目录，
+  # 下一次升级探测不到、退回默认目录（实测把 D 盘的安装装到 C 盘）。
+  # SHCTX：per-user 安装是 HKCU，per-machine 是 HKLM，与 electron-builder 自己的读法一致。
+  WriteRegStr SHCTX "${INSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"
+  WriteRegStr SHCTX "${UNINSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"
 
   ReadRegStr $0 HKCU "${PISTUDIO_LEGACY_INSTALL_KEY}" InstallLocation
   ${If} $0 == "$INSTDIR"
