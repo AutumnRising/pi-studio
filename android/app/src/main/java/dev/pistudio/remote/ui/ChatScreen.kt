@@ -392,10 +392,8 @@ private fun AssistantBlock(
         } else ""
         val meta = listOf(clock(message.timestamp), usage).filter { it.isNotEmpty() }.joinToString(" ")
         val multiStep = message.tools.size >= 2
-        val stepKey = "m:" + message.id
-        val open = AppLocals.store.stepOpen[stepKey] ?: false
         if (multiStep) {
-            StepRow(thinking, message.tools, key = stepKey, meta = meta)
+            StepRow(thinking, message.tools, key = "m:" + message.id, meta = meta)
             if (message.text.isNotBlank()) Spacer(Modifier.height(8.dp))
         }
         if (message.text.isNotEmpty()) {
@@ -405,11 +403,8 @@ private fun AssistantBlock(
             Spacer(Modifier.height(6.dp))
             ImageStrip(message.images, onImage)
         }
-        if (!multiStep && open && thinking.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            ThinkingBlock(thinking)
-        }
-        if (!multiStep) Row(
+        // 回复下面不再挂「思考」入口：思考只在折叠块里按步看，正文行保持干净
+        Row(
             Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp),
@@ -419,18 +414,6 @@ private fun AssistantBlock(
             if (usage.isNotEmpty()) {
                 Spacer(Modifier.width(8.dp))
                 Text(usage, style = Pi.Caption)
-            }
-            if (thinking.isNotBlank()) {
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    if (open) "收起思考" else "思考",
-                    style = Pi.Caption,
-                    color = Pi.Accent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { AppLocals.store.stepOpen[stepKey] = !open }
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                )
             }
         }
     }
@@ -518,28 +501,18 @@ private fun StepRow(
 }
 
 @Composable
-private fun ThinkingBlock(thinking: String) {
-    // 同上：不能按长度 remember，否则内容一变就把用户展开的收回去
-    var expanded by remember("tb${thinking.hashCode()}") { mutableStateOf(false) }
-    Column(
-        Modifier
+private fun ThinkingText(thinking: String) {
+    // 点开「深度思考」就直接看到正文：不再套一层「思考过程 · N 字」的二次折叠
+    Text(
+        thinking,
+        style = Pi.Small,
+        color = Pi.Text2,
+        modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(Pi.BgSoft)
-            .clickable { expanded = !expanded }
             .padding(11.dp)
-    ) {
-        Text(
-            if (expanded) "思考过程" else "思考过程 · ${thinking.length} 字",
-            style = Pi.Caption,
-            color = Pi.Text2,
-            fontWeight = FontWeight.Medium
-        )
-        if (expanded) {
-            Spacer(Modifier.height(6.dp))
-            Text(thinking, style = Pi.Small, color = Pi.Text2)
-        }
-    }
+    )
 }
 
 @Composable
@@ -693,7 +666,7 @@ private fun TurnBlock(steps: List<Msg>, live: dev.pistudio.remote.net.LiveState?
         if (open) {
             Spacer(Modifier.height(4.dp))
             steps.forEach { StepDetail(it) }
-            if (working && live != null) LiveStepDetail(live, paneId)
+            if (working) live?.let { LiveStepDetail(it, paneId) }
         }
     }
 }
@@ -720,7 +693,7 @@ private fun StepDetail(msg: Msg) {
             }
             if (open) {
                 Spacer(Modifier.height(4.dp))
-                ThinkingBlock(msg.thinking)
+                ThinkingText(msg.thinking)
                 Spacer(Modifier.height(4.dp))
             }
         }
@@ -756,7 +729,7 @@ private fun LiveStepDetail(live: dev.pistudio.remote.net.LiveState, paneId: Stri
             }
             if (open) {
                 Spacer(Modifier.height(4.dp))
-                ThinkingBlock(live.thinking)
+                ThinkingText(live.thinking)
                 Spacer(Modifier.height(4.dp))
             }
         }
