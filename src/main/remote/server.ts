@@ -82,7 +82,11 @@ export interface RemoteBackend {
     thinking: string
     tools: { id: string; name: string; status?: string }[]
     streaming: boolean
+    /** 生成中的 token 速率（tok/s）；空闲时为 0 */
+    speeds?: { decode: number; prefill: number }
   }
+  /** 上下文占用（tokens / contextWindow / percent），手机端那行小字用 */
+  contextStats(paneId: string): Promise<{ tokens: number; contextWindow: number; percent: number }>
   /**
    * 投递一条消息。返回值说明它实际怎么进去的：
    * - `direct`：pi 当时空闲，直接开新一轮
@@ -669,6 +673,15 @@ export class RemoteServer {
         sendJson(res, 200, await this.backend.models())
       } catch (error) {
         sendJson(res, 500, { error: error instanceof Error ? error.message : '读取模型失败' })
+      }
+      return
+    }
+
+    if (path === '/api/context-stats' && req.method === 'GET') {
+      try {
+        sendJson(res, 200, await this.backend.contextStats(url.searchParams.get('paneId') ?? ''))
+      } catch (error) {
+        sendJson(res, 500, { error: error instanceof Error ? error.message : '读取上下文占用失败' })
       }
       return
     }

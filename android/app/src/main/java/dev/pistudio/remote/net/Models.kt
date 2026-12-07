@@ -185,7 +185,9 @@ data class LiveState(
     val text: String,
     val thinking: String,
     val tools: List<ToolRef>,
-    val streaming: Boolean
+    val streaming: Boolean,
+    /** 生成中的 token 速率（tok/s）：decode=解码，prefill=预填充；旧版桌面端不带，默认 0 */
+    val speeds: Speeds = Speeds(0.0, 0.0)
 ) {
     companion object {
         val empty = LiveState("", "", emptyList(), false)
@@ -196,7 +198,23 @@ data class LiveState(
                 // 旧版桌面端不带 status，默认当成进行中（本轮结束它就会进历史块，那里有真实状态）
                 ToolRef(it.optString("id"), it.optString("name"), it.optString("status", "running"))
             },
-            streaming = o.optBoolean("streaming")
+            streaming = o.optBoolean("streaming"),
+            speeds = o.optJSONObject("speeds")?.let {
+                Speeds(it.optDouble("decode", 0.0), it.optDouble("prefill", 0.0))
+            } ?: Speeds(0.0, 0.0)
+        )
+    }
+}
+
+data class Speeds(val decode: Double, val prefill: Double)
+
+/** 上下文占用：手机端对话页那行小字（与电脑右侧边栏同源，pi 的 get_session_stats） */
+data class ContextInfo(val tokens: Int, val contextWindow: Int, val percent: Double) {
+    companion object {
+        fun from(o: JSONObject) = ContextInfo(
+            o.optInt("tokens", 0),
+            o.optInt("contextWindow", 0),
+            o.optDouble("percent", 0.0)
         )
     }
 }

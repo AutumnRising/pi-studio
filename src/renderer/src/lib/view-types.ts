@@ -93,6 +93,10 @@ export interface Pane {
   tools: Record<string, ToolState>
   live: { text: string; thinking: string; toolCalls: ToolCallRef[] } | null
   streaming: boolean
+  /** 生成中的 token 速率（tok/s）：decode=解码，prefill=预填充；空闲/未算出时为 0。
+   *  解码速度的权威数据在 message_end 的 usage.output，所以生成中通常是 0，
+   *  生成刚结束的那几秒才有值（与手机端同源）。 */
+  speeds?: { decode: number; prefill: number }
   model?: ModelInfo
   models: ModelInfo[]
   thinkingLevel?: string

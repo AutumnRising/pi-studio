@@ -393,6 +393,13 @@ class Api(val prefs: Prefs) {
     suspend fun live(paneId: String): LiveState =
         LiveState.from(get("/api/live?paneId=${java.net.URLEncoder.encode(paneId, "UTF-8")}"))
 
+    /** 上下文占用（进会话拉一次、生成中每 5 秒拉一次；旧版桌面端没这个接口，返回 null） */
+    suspend fun contextStats(paneId: String): ContextInfo? = try {
+        ContextInfo.from(get("/api/context-stats?paneId=${java.net.URLEncoder.encode(paneId, "UTF-8")}"))
+    } catch (e: Exception) {
+        null
+    }
+
     /**
      * 发送。mode 回执说明这条实际怎么进去的：direct / steer / followUp。
      * queue=true 带 steer（不打断），interrupt=true 先中止当前轮再发。

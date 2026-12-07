@@ -1164,6 +1164,9 @@ export const useApp = create<AppState>((set, get) => ({
     switch (event.type) {
       case 'message_start': {
         if (event.message?.role === 'assistant') {
+          // 新一轮开始：预填充计时从这里起；上一轮的 firstAt/速率作废
+          speedsStartAt.set(paneId, Date.now())
+          speedsFirstAt.delete(paneId)
           patchPane((p) => ({ ...p, live: { text: '', thinking: '', toolCalls: [] }, streaming: true, status: 'thinking', activityAt: Date.now() }))
         }
         break
@@ -1172,6 +1175,10 @@ export const useApp = create<AppState>((set, get) => ({
         const update = event.assistantMessageEvent
         if (!update) break
         const now = Date.now()
+        // 首个 delta 到达：解码计时从这里起（每轮只记一次）
+        if ((update.type === 'text_delta' || update.type === 'thinking_delta') && !speedsFirstAt.has(paneId)) {
+          speedsFirstAt.set(paneId, now)
+        }
         patchPane((p) => {
           // 上下文占用跟着流式 usage 走（约 400ms 一次），不必等整轮结束
           let next = p
@@ -1228,6 +1235,19 @@ export const useApp = create<AppState>((set, get) => ({
           const toolCalls = extractToolCalls(msg.content)
           const images = imageBlocksOf(msg.content)
           const usage = msg.usage
+          // 解码/预填充速率：解码 = usage.output /（首 delta → 本条结束），预填充 = usage.input /（首 delta - message_start）。
+          // 与主进程 remote/index.ts 的 speedsOf 同口径；生成中 decode 一直是 0，这里才算出本轮最终值。
+          const now = Date.now()
+          const startAt = speedsStartAt.get(paneId) ?? 0
+          const firstAt = speedsFirstAt.get(paneId) ?? 0
+          const outputTokens = Number(usage?.output ?? 0)
+          const inputTokens = Number(usage?.input ?? 0)
+          const decodeSec = firstAt > 0 ? (now - firstAt) / 1000 : 0
+          const prefillSec = firstAt > 0 && startAt > 0 ? (firstAt - startAt) / 1000 : 0
+          const speeds = {
+            decode: decodeSec > 0.2 && outputTokens > 0 ? Math.round((outputTokens / decodeSec) * 10) / 10 : 0,
+            prefill: prefillSec > 0.05 && inputTokens > 0 ? Math.round(inputTokens / prefillSec) : 0
+          }
           patchPane((p) => {
             const tools = { ...p.tools }
             for (const call of toolCalls) {
@@ -1240,6 +1260,7 @@ export const useApp = create<AppState>((set, get) => ({
               live: null,
               streaming: false,
               status: 'thinking',
+              speeds,
               messages: [
                 ...p.messages,
                 {
@@ -1291,7 +1312,19 @@ export const useApp = create<AppState>((set, get) => ({
           }))
         }
         // 助手消息一完成就回读统计：工具还在执行时，上下文占用也能立刻反映这条回答
-        if (msg.role === 'assistant') void refreshPaneStats(paneId)
+        if (msg.role === 'assistant') {
+          void refreshPaneStats(paneId)
+          // 速率再留 6 秒后清掉，跟主进程/手机端一致：刚结束这几秒用户才看得到「本轮 解码 xx tok/s」
+          const existing = speedsClearTimers.get(paneId)
+          if (existing) clearTimeout(existing)
+          speedsClearTimers.set(
+            paneId,
+            setTimeout(() => {
+              patchPane((p) => ({ ...p, speeds: { decode: 0, prefill: 0 } }))
+              speedsClearTimers.delete(paneId)
+            }, 6000)
+          )
+        }
         break
       }
       case 'turn_end': {
@@ -1626,6 +1659,16 @@ let sessionToolsQueue: Promise<Record<string, SessionToolProfile>> = Promise.res
 
 /** 流式上下文估算的节流时间戳 */
 const liveContextAt = new Map<string, number>()
+/**
+ * 实时 token 速率的计时基准（与主进程 remote/index.ts 的 speeds 同一口径）：
+ * startAt = message_start（预填充计时起点），firstAt = 首个 delta 到达（解码计时起点）。
+ * 解码速度的权威数据在 message_end 的 usage.output，所以生成中 decode 一直是 0，
+ * 生成刚结束的那几秒才有值；prefill = usage.input /（firstAt - startAt）。
+ */
+const speedsStartAt = new Map<string, number>()
+const speedsFirstAt = new Map<string, number>()
+/** 速率展示完后的清理定时器：生成结束后再留 6 秒，跟手机端/主进程一致 */
+const speedsClearTimers = new Map<string, ReturnType<typeof setTimeout>>()
 /** 统计回读去重：同一 pane 同时只跑一个请求，期间的新请求合并成一次补跑 */
 const statsRefreshing = new Set<string>()
 const statsRefreshQueued = new Set<string>()

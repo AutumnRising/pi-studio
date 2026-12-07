@@ -56,6 +56,9 @@ class ChatState(val paneId: String) {
 
     /** 这次列表里有多少条是从本机缓存补进来的（电脑上已压缩掉） */
     var cachedCount by mutableStateOf(0)
+
+    /** 上下文占用（与电脑右侧边栏同源）；旧版桌面端没这接口时保持 null，界面不显示 */
+    var contextInfo by mutableStateOf<dev.pistudio.remote.net.ContextInfo?>(null)
 }
 
 data class UiRequest(
@@ -325,21 +328,10 @@ class Store(val prefs: Prefs, val api: Api) {
 
             "live" -> {
                 val id = data.optString("paneId")
-                chat(id).live = LiveState(
-                    text = data.optString("text"),
-                    thinking = data.optString("thinking"),
-                    tools = data.optJSONArray("tools").let { arr ->
-                        if (arr == null) emptyList() else (0 until arr.length()).map { i ->
-                            val o = arr.optJSONObject(i) ?: return@map null
-                            dev.pistudio.remote.net.ToolRef(
-                                o.optString("id"),
-                                o.optString("name"),
-                                "running"
-                            )
-                        }.filterNotNull()
-                    },
-                    streaming = data.optBoolean("streaming")
-                )
+                // 用 LiveState.from 统一解析：以前这里手工构造，漏了 speeds 字段，
+                // 导致桌面端明明在广播速率、手机上永远不显示（工具状态也被硬编码成 running）。
+                val live = LiveState.from(data)
+                chat(id).live = live
             }
 
             "messages" -> {
@@ -534,6 +526,7 @@ class Store(val prefs: Prefs, val api: Api) {
         chatPaneId = paneId
         prefs.lastPaneId = paneId
         val state = chat(paneId)
+        refreshContext(paneId)
         if (state.loadedOnce) return
         state.loading = true
         scope.launch {
@@ -557,6 +550,18 @@ class Store(val prefs: Prefs, val api: Api) {
 
     fun closeChat() {
         chatPaneId = null
+    }
+
+    /**
+     * 拉一次上下文占用。只在进会话与生成中调用（生成中每 5 秒），空闲时不轮询 ——
+     * 旧版桌面端没这个接口，失败就保持 null，界面不显示那一行。
+     */
+    fun refreshContext(paneId: String) {
+        val state = chat(paneId)
+        scope.launch {
+            val info = withContext(Dispatchers.IO) { api.contextStats(paneId) }
+            if (chatPaneId == paneId && info != null) state.contextInfo = info
+        }
     }
 
     fun closePane(paneId: String) {

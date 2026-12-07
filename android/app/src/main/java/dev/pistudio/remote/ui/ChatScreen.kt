@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -74,6 +75,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.isActive
+import java.util.Locale
 import kotlinx.coroutines.launch
 import dev.pistudio.remote.app.AppLocals
 import dev.pistudio.remote.app.ChatState
@@ -161,6 +164,16 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
 
     val streaming = chat.live.streaming || (pane?.streaming ?: false)
 
+    // 生成中每 5 秒补一次上下文占用（与电脑右侧边栏同源）；空闲时不轮询，
+    // 旧版桌面端没这接口时 contextInfo 保持 null，下面那行不显示
+    LaunchedEffect(paneId, streaming) {
+        if (!streaming) return@LaunchedEffect
+        while (isActive) {
+            store.refreshContext(paneId)
+            kotlinx.coroutines.delay(5_000)
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -181,6 +194,42 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
                 })
             }
         )
+
+        // 上下文一行（与电脑右侧边栏同源）：占用 token / 窗口 + 百分比 + 细进度条
+        chat.contextInfo?.let { ctx ->
+            if (ctx.contextWindow > 0) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "上下文 ${fmtTokens(ctx.tokens)} / ${fmtTokens(ctx.contextWindow)} · ${
+                            String.format(Locale.US, "%.0f", ctx.percent)
+                        }%",
+                        style = Pi.Caption,
+                        color = if (ctx.percent >= 85) Pi.Danger else Pi.Text3
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Pi.BgSoft)
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(fraction = (ctx.percent.coerceIn(0.0, 100.0) / 100).toFloat())
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (ctx.percent >= 85) Pi.Danger else Pi.Accent)
+                        )
+                    }
+                }
+            }
+        }
 
         if (store.offline) {
             // 断线必须说清楚并可一键重试：以前只能对着旧消息猜「到底有没有新的」
@@ -643,8 +692,12 @@ private fun buildChatItems(
     flush()
 
     val out = ArrayList<ChatItem>()
+    // 速率也算「live 还在」：解码/预填充的 token 数要到 message_end 才有，生成结束后
+    // text/thinking/tools/streaming 全空，若只看它们，带 speeds 的 live 状态不会传给任何
+    // TurnBlock，速率永远上不了屏。把 hasSpeeds 加进去，最后一轮头部才能显示本轮速率。
+    val hasSpeeds = live.speeds.decode > 0 || live.speeds.prefill > 0
     val liveOn = live.text.isNotEmpty() || live.thinking.isNotBlank() ||
-        live.tools.isNotEmpty() || live.streaming
+        live.tools.isNotEmpty() || live.streaming || hasSpeeds
     if (liveOn) {
         // 正文是本轮最新的东西，排在最底下（reverseLayout 的 index 0 侧）
         if (live.text.isNotEmpty()) out += ChatItem.Stream(live.text)
@@ -652,7 +705,10 @@ private fun buildChatItems(
         if (last is ChatItem.Turn) {
             // 生成中的这一步并进本轮头部，不另起一行（否则会出现两个「正在工作」）
             groups[groups.size - 1] = ChatItem.Turn(last.steps, live)
-        } else if (live.thinking.isNotBlank() || live.tools.isNotEmpty() || live.streaming) {
+        } else if (live.thinking.isNotBlank() || live.tools.isNotEmpty() || live.streaming || hasSpeeds) {
+            // hasSpeeds 必须进条件：生成刚结束的那几秒，最后一条已是助手带正文的回复
+            // （有文字 → 不是 step → 归成 Single 而非 Turn），live 又只剩 speeds。
+            // 之前只认 thinking/tools/streaming，速率行会被整个丢掉，用户永远看不到。
             out += ChatItem.Live(live)
         }
     }
@@ -739,6 +795,20 @@ private fun TurnBlock(
                 style = Pi.Caption,
                 color = Pi.Text3,
                 maxLines = 1
+            )
+        }
+        // 速率：解码/预填充的 token 数要到 message_end 才有（rpc 模式流式期间拿不到），
+        // 所以生成中通常是 0，**生成刚结束的那几秒**才有值（桌面端会把最终速率再广播一次，
+        // 并多保留 6 秒）。因此不能只在 working 时显示，否则用户永远看不到。
+        if (live != null && (live.speeds.decode > 0 || live.speeds.prefill > 0)) {
+            val sp = ArrayList<String>()
+            if (live.speeds.decode > 0) sp += "解码 ${String.format(Locale.US, "%.0f", live.speeds.decode)} tok/s"
+            if (live.speeds.prefill > 0) sp += "预填充 ${String.format(Locale.US, "%.0f", live.speeds.prefill)} tok/s"
+            Text(
+                sp.joinToString(" · "),
+                style = Pi.Caption,
+                color = Pi.Text3,
+                modifier = Modifier.padding(start = 18.dp, top = 1.dp)
             )
         }
         if (open) {
@@ -902,6 +972,13 @@ private fun LiveHeader(live: dev.pistudio.remote.net.LiveState, paneId: String) 
                 Spacer(Modifier.width(8.dp))
                 Text("正在生成", style = Pi.Small, color = Pi.Text3)
             }
+        }
+        // 实时速率（桌面端 3 秒一报）：解码 = 输出 token/s，预填充 = 输入 token/s
+        if (live.speeds.decode > 0 || live.speeds.prefill > 0) {
+            val parts = mutableListOf<String>()
+            if (live.speeds.decode > 0) parts += "解码 ${String.format(Locale.US, "%.0f", live.speeds.decode)} tok/s"
+            if (live.speeds.prefill > 0) parts += "预填充 ${String.format(Locale.US, "%.0f", live.speeds.prefill)} tok/s"
+            Text(parts.joinToString(" · "), style = Pi.Caption, color = Pi.Text3)
         }
     }
 }

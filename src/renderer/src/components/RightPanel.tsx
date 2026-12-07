@@ -60,6 +60,16 @@ function CtxTab({ pane }: { pane: Pane }): React.JSX.Element {
             </span>
           </div>
           <Meter percent={ctx?.percent} />
+          {pane.speeds && (pane.speeds.decode > 0 || pane.speeds.prefill > 0) && (
+            <div className="kv">
+              <span className="k">速率</span>
+              <span className="v">
+                {pane.speeds.decode > 0 ? `解码 ${Math.round(pane.speeds.decode)} tok/s` : ''}
+                {pane.speeds.decode > 0 && pane.speeds.prefill > 0 ? ' · ' : ''}
+                {pane.speeds.prefill > 0 ? `预填充 ${Math.round(pane.speeds.prefill)} tok/s` : ''}
+              </span>
+            </div>
+          )}
           <button className="btn outline sm" style={{ width: '100%', justifyContent: 'center' }} onClick={() => void compactPane(pane.id)}>
             <Layers size={12} /> 压缩上下文
           </button>

@@ -184,6 +184,16 @@ export class RemoteManager {
   private code = ''
   private codeExpiresAt = 0
   private live = new Map<string, LiveState>()
+  /**
+   * 生成中的 token 速率（解码 / 预填充）。数据全部来自 pi 本来就发的流式事件：
+   * `message_update` 的 `partial.usage.output` 是累计输出 token，`message_start` 的
+   * `usage.input` 是本次预填充的输入 token —— **不需要额外 RPC，也不需要手机轮询**，
+   * 桌面端本地算好，搭已有的 live 广播 3 秒一报。
+   */
+  private speeds = new Map<
+    string,
+    { at: number; firstAt: number; input: number; output: number; lastAt: number }
+  >()
   private cache = new Map<string, RemoteMessage[]>()
   private qrCache = new Map<string, string>()
   /** 模型/思考等级每 4 秒批量问一次 pi，避免手机下拉反复开就反复 RPC */
@@ -222,6 +232,7 @@ export class RemoteManager {
       closePane: (paneId) => this.closePane(paneId),
       messages: (paneId) => this.messages(paneId),
       live: (paneId) => this.liveOf(paneId),
+      contextStats: (paneId) => this.contextStats(paneId),
       prompt: (paneId, text, images, options) => this.prompt(paneId, text, images, options),
       abort: (paneId) => this.abort(paneId),
       respondUi: (paneId, payload) => this.respondUi(paneId, payload),
@@ -392,13 +403,37 @@ export class RemoteManager {
     thinking: string
     tools: { id: string; name: string; status: string }[]
     streaming: boolean
+    speeds: { decode: number; prefill: number }
   } {
     const live = this.live.get(paneId) ?? { text: '', thinking: '', tools: [] }
     return {
       text: live.text,
       thinking: live.thinking,
       tools: live.tools,
-      streaming: !!this.registry.get(paneId)?.streaming
+      streaming: !!this.registry.get(paneId)?.streaming,
+      speeds: this.speedsOf(paneId)
+    }
+  }
+
+  /**
+   * 上下文占用（手机端那行小字）：直接问 pi 的 get_session_stats，
+   * 桌面右侧边栏用的同一份数据。手机只在进会话时拉一次、生成中每 5 秒拉一次，
+   * 每次一个 RPC + 约 200 字节响应，隧道开销可忽略。
+   */
+  async contextStats(paneId: string): Promise<{
+    tokens: number
+    contextWindow: number
+    percent: number
+  }> {
+    const response = await this.deps.pi.command(paneId, { type: 'get_session_stats' }, 8_000)
+    const data = (response?.data ?? {}) as {
+      contextUsage?: { tokens?: number; contextWindow?: number; percent?: number }
+    }
+    const ctx = data.contextUsage ?? {}
+    return {
+      tokens: Number(ctx.tokens ?? 0),
+      contextWindow: Number(ctx.contextWindow ?? 0),
+      percent: Number(ctx.percent ?? 0)
     }
   }
 
@@ -1027,6 +1062,15 @@ export class RemoteManager {
 
     if (type === 'message_start' && event.message?.role === 'assistant') {
       this.live.set(paneId, { text: '', thinking: '', tools: [] })
+      // 新一轮开始：预填充计时从这里起（usage.input 就是本次要预填充的 token 数）
+      const usage = event.message?.usage as { input?: number } | undefined
+      this.speeds.set(paneId, {
+        at: Date.now(),
+        firstAt: 0,
+        input: Number(usage?.input ?? 0),
+        output: 0,
+        lastAt: Date.now()
+      })
       this.registry.patch(paneId, { streaming: true, status: 'thinking' })
       void this.pushPane(paneId)
       this.server.broadcast('live', { paneId, text: '', thinking: '', tools: [], streaming: true })
@@ -1049,6 +1093,14 @@ export class RemoteManager {
         }
       } else {
         return
+      }
+      // 首 delta 到达时刻：预填充到此结束，解码计时从这里起。
+      // 注意 rpc 模式的 message_update **不带** partial.usage（那是 TUI 内部形态），
+      // 逐 delta 拿不到 token 数，所以解码速度用 message_end 的 usage.output 算平均值。
+      const sp = this.speeds.get(paneId)
+      if (sp && !sp.firstAt && (update?.type === 'text_delta' || update?.type === 'thinking_delta')) {
+        sp.firstAt = Date.now()
+        this.scheduleSpeeds(paneId)
       }
       this.live.set(paneId, live)
       this.registry.patch(paneId, { streaming: true, status: 'streaming' })
@@ -1074,6 +1126,22 @@ export class RemoteManager {
     }
 
     if (type === 'message_end' && event.message?.role === 'assistant') {
+      // 解码速度的权威数据在这里：usage.output 是整条回复的输出 token。
+      // 解码速度 = 输出 token /（首 delta 到达 → 本条结束），是本轮平均值。
+      const sp = this.speeds.get(paneId)
+      if (sp) {
+        const usage = event.message?.usage as { output?: number; input?: number } | undefined
+        sp.output = Number(usage?.output ?? 0)
+        // 预填充的输入 token 也要到 message_end 才有：provider 的 message_start 不带
+        // input_tokens（实测 usage.input 一直是 0），message_start 时记下的 input 是 0。
+        if (usage?.input) sp.input = Number(usage.input)
+        sp.lastAt = Date.now()
+        this.server.broadcast('live', {
+          paneId,
+          ...(this.liveOf(paneId) as object),
+          speeds: this.speedsOf(paneId)
+        })
+      }
       this.scheduleMessages(paneId, 120)
       this.registry.patch(paneId, { status: 'thinking' })
       void this.pushPane(paneId)
@@ -1087,7 +1155,9 @@ export class RemoteManager {
       this.live.delete(paneId)
       this.registry.patch(paneId, { status: 'thinking' })
       this.scheduleMessages(paneId, 200)
-      this.server.broadcast('live', { paneId, text: '', thinking: '', tools: [], streaming: true })
+      // 必须带上 speeds：这条广播会把手机的 live 重置成空，不带 speeds 的话
+      // message_end 刚推过去的速率会被瞬间抹成 0，手机端根本来不及显示。
+      this.server.broadcast('live', { paneId, text: '', thinking: '', tools: [], streaming: true, speeds: this.speedsOf(paneId) })
       void this.pushPane(paneId)
       return
     }
@@ -1095,9 +1165,22 @@ export class RemoteManager {
     if (type === 'agent_settled') {
       const aborted = this.aborting.delete(paneId)
       this.live.delete(paneId)
+      // 速率不能立刻删：message_end 刚算出的最终解码/预填充速度要再停留几秒，
+      // 手机端才来得及显示「本轮 解码 xx tok/s」。之前立刻删，/api/live 查到的永远是 0。
+      const sp = this.speeds.get(paneId)
+      if (sp) {
+        const id = paneId
+        setTimeout(() => {
+          // 期间又开了新一轮就别删（新一轮会重建这条记录）
+          const cur = this.speeds.get(id)
+          if (cur === sp) this.speeds.delete(id)
+        }, 6_000)
+      }
       this.registry.patch(paneId, { streaming: false, status: 'idle' })
       this.scheduleMessages(paneId, 200)
-      this.server.broadcast('live', { paneId, text: '', thinking: '', tools: [], streaming: false })
+      // 同上：收尾广播也要带最终速率，否则手机端刚收到的解码/预填充速度会被这条抹成 0。
+      // 此刻 speeds 记录还在（6 秒后才删），speedsOf 拿到的就是本轮最终值。
+      this.server.broadcast('live', { paneId, text: '', thinking: '', tools: [], streaming: false, speeds: this.speedsOf(paneId) })
       if (aborted) this.server.broadcast('notice', { paneId, kind: 'info', message: '已停止生成' })
       void this.pushPane(paneId)
       return
@@ -1170,9 +1253,43 @@ export class RemoteManager {
     this.liveTimer = setTimeout(() => {
       this.liveTimer = null
       for (const [id, live] of this.live) {
-        this.server.broadcast('live', { paneId: id, text: live.text, thinking: live.thinking, tools: live.tools, streaming: true })
+        this.server.broadcast('live', { paneId: id, text: live.text, thinking: live.thinking, tools: live.tools, streaming: true, speeds: this.speedsOf(id) })
       }
     }, 150)
+  }
+
+  /** 速率 3 秒一报：搭已有的 live 通道，不新开连接也不加轮询 */
+  private speedTimer: NodeJS.Timeout | null = null
+  private scheduleSpeeds(paneId: string): void {
+    if (this.speedTimer) return
+    this.speedTimer = setTimeout(() => {
+      this.speedTimer = null
+      for (const id of this.speeds.keys()) {
+        if (!this.live.has(id)) continue
+        this.server.broadcast('live', {
+          paneId: id,
+          ...(this.liveOf(id) as object),
+          speeds: this.speedsOf(id)
+        })
+      }
+    }, 3000)
+  }
+
+  /**
+   * 当前速率：预填充 = 输入 token /（首 delta 到达 - 本轮开始）；
+   * 解码 = 输出 token /（首 delta 到达之后的时间），本轮结束前是进行中的估算、
+   * 结束后是整条回复的平均值（rpc 模式拿不到逐 delta 的 token 数，只能这样）。
+   */
+  private speedsOf(paneId: string): { decode: number; prefill: number } {
+    const sp = this.speeds.get(paneId)
+    if (!sp || !sp.firstAt) return { decode: 0, prefill: 0 }
+    const now = Date.now()
+    const decodeSec = (now - sp.firstAt) / 1000
+    const prefillSec = (sp.firstAt - sp.at) / 1000
+    return {
+      decode: decodeSec > 0.2 && sp.output > 0 ? Math.round((sp.output / decodeSec) * 10) / 10 : 0,
+      prefill: prefillSec > 0.05 && sp.input > 0 ? Math.round(sp.input / prefillSec) : 0
+    }
   }
 
   private scheduleMessages(paneId: string, delay: number): void {
