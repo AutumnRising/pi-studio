@@ -28,7 +28,9 @@ class CertPinNeeded(
     val subject: String,
     val sans: String,
     val validUntil: String,
-    val fingerprint: String
+    val fingerprint: String,
+    /** true = 链本身可信、只是名字对不上（免费隧道节点一张证书给多个用户共用） */
+    val mismatch: Boolean
 ) : Exception("服务器证书没有被信任")
 
 /** 两次握手都拿不到证书（常见于把 https 地址填在只有明文的 TCP 隧道上） */
@@ -41,6 +43,13 @@ class PinTrustManager(private val prefs: Prefs) : X509TrustManager {
         /** 握手发生在发起请求的那条线程上，用 ThreadLocal 把 host:port 带进 TrustManager */
         val current = ThreadLocal<String?>()
 
+        /**
+         * 这台主机握手时看到的证书。
+         * 域名对不上时，异常是 OkHttp 在**我们返回之后**才抛的，那时拿不到证书链，
+         * 所以握手时先留一份，翻译异常才能把指纹摆给用户确认。
+         */
+        val lastSeen = java.util.concurrent.ConcurrentHashMap<String, X509Certificate>()
+
         fun fingerprintOf(cert: X509Certificate): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
             return digest.joinToString("") { "%02x".format(it) }
@@ -51,6 +60,23 @@ class PinTrustManager(private val prefs: Prefs) : X509TrustManager {
             factory.init(null as java.security.KeyStore?)
             return factory.trustManagers.first { it is X509TrustManager } as X509TrustManager
         }
+
+        /** 下面三个是把证书讲成人话，弹窗与异常翻译都要用 */
+        fun commonName(cert: X509Certificate): String {
+            val dn = cert.subjectX500Principal.name
+            return Regex("CN=([^,]+)").find(dn)?.groupValues?.get(1) ?: dn
+        }
+
+        fun names(cert: X509Certificate): String = try {
+            cert.subjectAlternativeNames
+                ?.mapNotNull { if (it[0] as? Int == 2) it[1] as? String else null }
+                ?.take(3)?.joinToString(" 等 ") ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+
+        fun validUntil(cert: X509Certificate): String =
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cert.notAfter)
     }
 
     private val delegate = systemDelegate()
@@ -59,37 +85,27 @@ class PinTrustManager(private val prefs: Prefs) : X509TrustManager {
         delegate.checkClientTrusted(chain, authType)
 
     override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+        val hostPort = current.get()
+        val leaf = chain.firstOrNull()
+        if (hostPort != null && leaf != null) lastSeen[hostPort] = leaf
+        // 用户确认过的指纹优先，链和域名都不再管。
+        // 必须判在 delegate 之前：免费节点的证书是公网 CA 签的、只是名字对不上，
+        // 先走 delegate 会被域名校验拒掉，固定就等于白做。
+        if (hostPort != null && leaf != null && prefs.pin(hostPort) == fingerprintOf(leaf)) return
         try {
             delegate.checkServerTrusted(chain, authType)
             return
         } catch (e: CertificateException) {
-            val hostPort = current.get()
-            val leaf = chain.firstOrNull()
             if (hostPort == null || leaf == null) {
                 throw CertUnknown(hostPort ?: "未知地址", e.message ?: "握手没有返回证书")
             }
-            if (prefs.pin(hostPort) == fingerprintOf(leaf)) return
-            throw CertPinNeeded(hostPort, commonName(leaf), names(leaf), validUntil(leaf), fingerprintOf(leaf))
+            throw CertPinNeeded(
+                hostPort, commonName(leaf), names(leaf), validUntil(leaf), fingerprintOf(leaf), mismatch = false
+            )
         }
     }
 
     override fun getAcceptedIssuers(): Array<X509Certificate> = delegate.acceptedIssuers
-
-    private fun commonName(cert: X509Certificate): String {
-        val dn = cert.subjectX500Principal.name
-        return Regex("CN=([^,]+)").find(dn)?.groupValues?.get(1) ?: dn
-    }
-
-    private fun names(cert: X509Certificate): String = try {
-        cert.subjectAlternativeNames
-            ?.mapNotNull { if (it[0] as? Int == 2) it[1] as? String else null }
-            ?.take(3)?.joinToString(" 等 ") ?: ""
-    } catch (_: Exception) {
-        ""
-    }
-
-    private fun validUntil(cert: X509Certificate): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cert.notAfter)
 }
 
 /**
@@ -110,6 +126,21 @@ class Api(val prefs: Prefs) {
             .writeTimeout(60, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .sslSocketFactory(sslContext().socketFactory, trustManager)
+            // 域名校验：固定过这台主机就只按指纹放行，否则走系统默认。
+            // 免费隧道节点的证书常常是别人域名的（一张证书多用户共用），
+            // 用户确认过一次之后不该再被域名卡住；没确认过的一律按系统规则拒。
+            .hostnameVerifier { hostname, session ->
+                val port = session.peerPort
+                val hostPort = if (port == 443 || port == 80) session.peerHost else "${session.peerHost}:$port"
+                // 注意 Prefs.pin() 没固定过时返回空串而不是 null，判空要用 isBlank
+                val pin = prefs.pin(hostPort)
+                if (pin.isBlank()) {
+                    javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
+                } else {
+                    val leaf = session.peerCertificates.firstOrNull() as? X509Certificate
+                    leaf != null && PinTrustManager.fingerprintOf(leaf) == pin
+                }
+            }
             .addInterceptor { chain ->
                 val request = chain.request()
                 val url = request.url
@@ -204,6 +235,18 @@ class Api(val prefs: Prefs) {
         }
         if (e is SSLException) {
             val hostPort = PinTrustManager.current.get() ?: "服务器"
+            // 链可信、域名对不上：摆出指纹让用户确认，等价于浏览器那条「继续访问」
+            val seen = PinTrustManager.lastSeen[hostPort]
+            if (seen != null && prefs.pin(hostPort).isBlank()) {
+                return CertPinNeeded(
+                    hostPort,
+                    PinTrustManager.commonName(seen),
+                    PinTrustManager.names(seen),
+                    PinTrustManager.validUntil(seen),
+                    PinTrustManager.fingerprintOf(seen),
+                    mismatch = true
+                )
+            }
             return CertUnknown(hostPort, e.message ?: "TLS 握手失败")
         }
         val message = e.message ?: e.javaClass.simpleName
@@ -235,7 +278,17 @@ class Api(val prefs: Prefs) {
             JSONObject()
         }
         if (code in 200..299) return json
-        val message = json.optString("error").ifBlank { "服务返回 $code" }
+        // 电脑上的 Pi Studio 一定回 JSON `{error}`。没有 error 字段就不是它在说话，
+        // 而是中间的隧道节点——只写「服务返回 501」用户会去翻电脑，其实电脑根本没收到请求。
+        val ours = json.optString("error")
+        val message = when {
+            ours.isNotBlank() -> ours
+            code in 500..599 ->
+                "隧道节点返回 $code，电脑上的 Pi Studio 没收到这个请求。" +
+                    "地址要照电脑上「设置 → 手机接入」显示的原样填（形如 http://一串前缀.节点域名:端口，只填节点域名不行），并确认隧道正在运行。"
+            code == 404 -> "404：地址指向的不是电脑上的 Pi Studio，或电脑端版本太旧（旧版没有这个接口）。"
+            else -> "服务返回 $code"
+        }
         throw ApiError(code, message)
     }
 

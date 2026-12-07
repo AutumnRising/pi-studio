@@ -140,11 +140,14 @@ private fun CertDialogs(store: Store) {
     if (prompt != null) {
         PiDialog(
             title = "服务器证书没有被信任",
-            message = "签发给：${prompt.subject}\n" +
+            message = (if (prompt.mismatch)
+                "证书上的名字和你填的地址对不上。免费隧道节点很常见：一张证书给多个用户共用。" +
+                    "浏览器会让你「继续访问」，手机要先确认一次。\n\n" else "") +
+                "签发给：${prompt.subject}\n" +
                 (if (prompt.sans.isNotEmpty()) "域名：${prompt.sans}\n" else "") +
                 "有效期：${prompt.validUntil}\n" +
                 "指纹：${prompt.fingerprint.take(16)}…\n\n" +
-                "确认这是你自己的电脑后继续，这台手机会记住这张证书；地址变了会重新询问。",
+                "确认这是你自己的电脑后继续，这台手机会记住这张证书；地址或证书变了会重新询问。",
             confirm = "继续并记住",
             dismiss = "取消",
             onConfirm = {

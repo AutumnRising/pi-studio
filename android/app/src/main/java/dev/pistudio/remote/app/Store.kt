@@ -852,12 +852,17 @@ class Store(val prefs: Prefs, val api: Api) {
         }
     }
 
-    /** 证书确认后重试当前页面 */
+    /**
+     * 证书确认后重试。
+     * 和 retryWithHttp 同一类坑：只处理了已配对的情况，第一次配对时点「继续并记住」不会有任何反应。
+     */
     fun afterCertPinned() {
         certPrompt = null
         if (prefs.paired) {
             connected = true
             start()
+        } else if (lastPairCode.isNotBlank()) {
+            reconnect(prefs.baseUrl, lastPairCode) { }
         }
     }
 
