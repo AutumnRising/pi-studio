@@ -227,14 +227,14 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 
 - **数据目录固定**：安装版与开发版共用 `%APPDATA%/pi-studio`。主进程在拿单实例锁之前把 userData 固定回 `pi-studio`，否则 productName 变成「Pi Studio」会让老配置、会话记录、手机配对全部"消失"。传 `--user-data-dir` 时不干预（自动化测试用）。
 - **依赖划分**：只有 `qrcode` 留在 `dependencies`（主进程被 externalize），其余前端库都在 `devDependencies`，由 vite 打进渲染包。放错会让 `app.asar` 从 3.8 MB 涨到 42 MB。
-- **安装目录要写进注册表两处**：electron-builder 判断“是否已装”只看 `HKCU\Software\<APP_GUID>\InstallLocation`，
-  而这个值只在交互式“安装模式页”的 leave 里写——**静默安装（`/S`）根本不写**。
-  实测后果：静默装的那次没留下记录，下次双击升级探测不到已有安装，退回默认目录，
-  把装在数据盘的安装升到了系统盘，弄出第二份。`build/installer.nsh` 现在 `customInstall`
-  无条件把安装目录写进 `INSTALL_REGISTRY_KEY` 与卸载项两处，`customInit` 再加一道兜底：
-  从卸载项 `DisplayIcon`（固定是 `<安装目录>\<exe>,0`）反推目录并用 `FileExists` 校验，
-  对不上就放弃（宁可退回默认目录也不乱认），同时把已经处于坏状态的老机器自愈。
-  `scripts/install-desktop.mjs` 装完会打印 `安装记录 InstallLocation=[…]`，空的就是隐患。
+- **升级时目录探测只认一个键**：electron-builder 判断“装在哪”只看 `HKCU\Software\<APP_GUID>\InstallLocation`（`multiUser.nsh` 的 `setInstallModePerUser`），
+  这个值没读到就直接退回 `$LocalAppData\Programs\Pi Studio`（系统盘），弄出第二份。
+  这个值由安装段的 `registryAddInstallInfo` 写（**静默与交互都写**），卸载项里的 `InstallLocation`
+  它一直不写（实测是空的）。`build/installer.nsh` 现在做两件事：`customInstall` 往卸载项也补一份；
+  `customInit` 在正主键读不到时从卸载项 `DisplayIcon`（固定是 `<安装目录>\<exe>,0`）反推目录并用
+  `FileExists` 校验，对不上就放弃（宁可退回默认目录也不乱认）—— 这是 electron-builder
+  自己的卸载器有、而安装器没做的兜底。`scripts/install-desktop.mjs` 装完会打印
+  `安装记录 InstallLocation=[…]`，空的就是下次升级会认错目录的隐患。
 - **图标**：`build/icon.ico` 是 9 档尺寸的成品，改了 `resources/icon.png` 后要重跑 `python scripts/make-icon.py`（同时生成窗口用的 `resources/icon.ico` 和托盘用的 `resources/tray.ico`）。本机有 `node_modules/electron/dist` 时构建会直接拷它（免去联网解包），这时 electron-builder 不替换 exe 图标，所以 exe 图标由 `scripts/after-pack.cjs` 用 resedit 写回；Windows 的任务栏图标按 AUMID 缓存，换图标后若仍显示旧图，需要把 `appId` 与 `setAppUserModelId` 一起换成新值。
 - **构建配置在 `electron-builder.config.cjs`**（不在 `package.json` 里）：`electronDist` 只在 `node_modules/electron/dist/electron.exe` 存在时才生效，CI 上没有该目录就走正常下载，不会再报 `The specified electronDist does not exist`。因为 `.cjs` 不会被自动发现，脚本与工作流都显式带 `--config electron-builder.config.cjs`。
 - **托盘**：设置 →「窗口与托盘」可开启「关闭窗口时收进托盘」（默认关闭）。开启后窗口 `close` 只隐藏，pi 会话、手机接入与樱花签到继续运行；托盘菜单只有「打开 / 退出」，单击图标回到主界面。

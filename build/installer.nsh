@@ -69,13 +69,14 @@
       ${EndIf}
     ${EndIf}
 
-    # ③ 还没找到就去卸载项里找。静默安装（/S）不走"安装模式页"，electron-builder
-    #    就不写 InstallLocation（实测：静默装的 0.1.17 什么都没记，下次 GUI 升级探测不到，
-    #    把 D 盘的安装装到 C 盘去了），但卸载项一定会写。
-    #    DisplayIcon 格式固定是 `$INSTDIR\${APP_EXECUTABLE_FILENAME},0`，
-    #    尾巴长度用 StrLen 在运行期算（${#DEFINE} 不可用，`"\"` 会吃掉引号，
-    #    `"\\"` 在 NSIS 里是两个反斜杠），砍掉就是安装目录；然则拿 FileExists 卡一道，
-    #    对不上就当没找到，宁可退回默认目录也不能把安装引到乱路径。
+    # ③ 还没找到就去卸载项里找。卸载项是静默/交互安装都会写的，而 electron-builder
+    #    自己的**卸载器**就有这一道兜底（installUtil.nsh 里从 UninstallString 反推安装目录），
+    #    但**安装器**没有 —— 只看 `HKCU\Software\<APP_GUID>\InstallLocation`，那个值没了就直接
+    #    退回默认目录。这里补上同样的兜底：DisplayIcon 格式固定是
+    #    `$INSTDIR\${APP_EXECUTABLE_FILENAME},0`，尾巴长度用 StrLen 在运行期算
+    #    （`${#DEFINE}` 不可用，`"\"` 会吃掉引号，`"\\"` 在 NSIS 里是两个反斜杠），
+    #    砍掉就是安装目录；再用 FileExists 卡一道，对不上就当没找到 ——
+    #    宁可退回默认目录也不能把安装引到乱路径。
     ${If} $1 == ""
       ReadRegStr $2 HKCU "${UNINSTALL_REGISTRY_KEY}" InstallLocation
       ${If} $2 != ""
@@ -137,11 +138,9 @@
 !macro customInstall
   Push $0
 
-  # 把安装目录写进注册表两条路径。静默安装不走"安装模式页"，electron-builder 只在
-  # 那一页的 leave 里写 InstallLocation，于是 /S 装完注册表里查不到安装目录，
-  # 下一次升级探测不到、退回默认目录（实测把 D 盘的安装装到 C 盘）。
-  # SHCTX：per-user 安装是 HKCU，per-machine 是 HKLM，与 electron-builder 自己的读法一致。
-  WriteRegStr SHCTX "${INSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"
+  # 卸载项里补写一份安装目录。electron-builder 只把 InstallLocation 写到
+  # `HKCU\Software\<APP_GUID>`，卸载项里那份一直是空的（实测），而控制面板与不少
+  # 清理工具读的就是卸载项这份。写上也给上面的探测③多一个可靠数据源。
   WriteRegStr SHCTX "${UNINSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"
 
   ReadRegStr $0 HKCU "${PISTUDIO_LEGACY_INSTALL_KEY}" InstallLocation
