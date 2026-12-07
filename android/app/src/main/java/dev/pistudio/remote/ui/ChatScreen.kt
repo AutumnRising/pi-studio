@@ -862,24 +862,33 @@ private fun thinkingLabel(level: String): String = when (level) {
 /**
  * 读图并压到 1600px 以内：手机拍出来常有 4–8MB，直接传会撞 8MB 上限，
  * 而且模型侧也会自己缩放，没必要传原图。
+ *
+ * **必须先把字节读全再 `decodeByteArray`**：相册选择器给的
+ * `content://media/picker/...` 流不支持 mark/reset，直接 `decodeStream`
+ * 会安静地返回 null，表现就是「选完图没反应」。
  */
 private fun encodeImage(context: Context, uri: Uri): Pair<String, Int>? {
     return try {
+        val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        if (raw == null || raw.isEmpty()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
         var sample = 1
         val longest = maxOf(bounds.outWidth, bounds.outHeight)
         while (longest / sample > 1600) sample *= 2
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bitmap = context.contentResolver.openInputStream(uri)
-            ?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
-        val stream = java.io.ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+        val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size, options)
+        if (bitmap == null) {
+            android.util.Log.w("pi-remote", "解码不出图 $uri (${raw.size}B)")
+            return null
+        }
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
         bitmap.recycle()
-        val bytes = stream.toByteArray()
-        // minSdk 24：用 android.util.Base64，java.util.Base64 要 API 26
-        android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP) to bytes.size
-    } catch (_: Exception) {
+        val data = out.toByteArray()
+        android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP) to data.size
+    } catch (e: Exception) {
+        android.util.Log.w("pi-remote", "图片读取失败 $uri", e)
         null
     }
 }
