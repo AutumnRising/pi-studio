@@ -241,8 +241,8 @@ class Store(val prefs: Prefs, val api: Api) {
             stop()
             prefs.forget()
             prefs.paired = false
-            // 退出配对就把缓存的对话内容一并清掉：那是电脑上聊的东西，不该留在手机上
-            cache.clear()
+            // 退出配对**不动**会话缓存：这套 App 还在调试期，反复配对是常事，
+            // 一退就清等于自搋自己没用。要清有「我的 → 会话缓存 → 清空」，或关掉开关。
             connected = false
             panes = emptyList()
             chats.clear()
@@ -636,12 +636,19 @@ class Store(val prefs: Prefs, val api: Api) {
 
     // —— 本机缓存 ——
 
-    private fun sessionFileOf(paneId: String): String =
-        panes.firstOrNull { it.id == paneId }?.sessionFile ?: ""
+    /**
+     * 缓存的分组键：`电脑地址 + 会话文件路径`。
+     * 带上电脑地址是因为重新配对很常见 —— 只按会话路径分的话，
+     * 换一台电脑（用户名碰巧一样、路径撞了）会把两台电脑的对话混在一起。
+     */
+    private fun cacheKeyOf(paneId: String): String {
+        val file = panes.firstOrNull { it.id == paneId }?.sessionFile ?: ""
+        return if (file.isEmpty()) "" else prefs.baseUrl + "|" + file
+    }
 
     /** 服务端列表 + 本机缓存合并（读写文件，调用方要在 IO 线程里） */
     private fun mergeCache(paneId: String, fresh: List<Msg>): Pair<List<Msg>, Int> =
-        cache.merge(sessionFileOf(paneId), fresh, prefs.cacheOn)
+        cache.merge(cacheKeyOf(paneId), fresh, prefs.cacheOn)
 
     private suspend fun fetchMessages(paneId: String): Pair<List<Msg>, Int> =
         mergeCache(paneId, api.messages(paneId))
