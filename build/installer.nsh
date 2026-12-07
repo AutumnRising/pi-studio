@@ -37,12 +37,15 @@
   # 用户在命令行显式给了 /D 就尊重用户
   !insertmacro GetDParameter $0
   ${If} $0 == ""
-    # ① 当前 appId 名下是否已有安装（上一次安装被取消时也会留下登记）
+    # ① 当前 appId 名下是否已有安装
+    #    **只读不删**：以前这里遇到「目录里找不到 exe」会 DeleteRegValue 清掉登记，
+    #    但这条记录是探测安装目录的**唯一正源**，一次误判（文件被占用、被安全软件短暂
+    #    隔离、路径尾部多个空格、盘瞬时就绪）就把用户的安装位置永久弄丢了，
+    #    下次升级直接退回系统盘的 Programs（实测踩过）。现在只是本次不用它，
+    #    记录留着，后面②③还会从卸载项把目录找回来。
     ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
     ${If} $1 != ""
       ${Unless} ${FileExists} "$1\${APP_EXECUTABLE_FILENAME}"
-        # 目录已经不在了：清掉陈旧登记，别把安装引向空路径
-        DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
         StrCpy $1 ""
       ${EndUnless}
     ${EndIf}
