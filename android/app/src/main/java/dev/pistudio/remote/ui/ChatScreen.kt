@@ -201,7 +201,9 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
         // 反向列表：最新消息锚在底部，生成中的文字往上长，
         // 这样进会话天然停在最新一条，流式输出也不会把阅读位置顶走。
         // 列表项要先在外面算好：LazyColumn 的内容 lambda 不是 @Composable 上下文，remember 不能写在里面
-        val rows = remember(chat.messages, chat.live) { buildChatItems(chat.messages, chat.live) }
+        val rows = remember(chat.messages, chat.live, chat.cachedCount) {
+            buildChatItems(chat.messages, chat.live, chat.cachedCount)
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -234,6 +236,7 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
                     )
                     is ChatItem.Live -> LiveHeader(row.live, paneId)
                     is ChatItem.Stream -> MarkdownBody(row.text + " ▍", projectPath)
+                    is ChatItem.CachedNote -> CachedNote(row.count)
                 }
             }
             if (chat.loading && chat.messages.isEmpty()) {
@@ -584,12 +587,19 @@ private sealed class ChatItem {
     abstract val key: String
 
     class Single(val msg: Msg) : ChatItem() {
-        override val key get() = "m:" + msg.id + msg.timestamp
+        // key 用稳定指纹不是 msg.id：服务端 id 是位置编号，一压缩就全体变号，
+        // key 一变 LazyColumn 就整列重建、列表会跳回底部
+        override val key get() = "m:" + msg.key
     }
 
     class Turn(val steps: List<Msg>, val live: dev.pistudio.remote.net.LiveState?) : ChatItem() {
-        // key 用第一条步骤的 id：本轮还在长（步骤在涨）时 key 不能变，否则整项重建、列表会跳
-        override val key get() = "t:" + steps.first().id
+        // key 用第一条步骤的指纹：本轮还在长（步骤在涨）时 key 不能变，否则整项重建、列表会跳
+        override val key get() = "t:" + steps.first().key
+    }
+
+    /** 本机缓存与电脑上当活列表的分界线 */
+    class CachedNote(val count: Int) : ChatItem() {
+        override val key get() = "cached-note"
     }
 
     class Live(val live: dev.pistudio.remote.net.LiveState) : ChatItem() {
@@ -612,7 +622,8 @@ private fun isStepMessage(m: Msg): Boolean =
  */
 private fun buildChatItems(
     msgs: List<Msg>,
-    live: dev.pistudio.remote.net.LiveState
+    live: dev.pistudio.remote.net.LiveState,
+    cachedCount: Int = 0
 ): List<ChatItem> {
     val groups = ArrayList<ChatItem>()
     val run = ArrayList<Msg>()
@@ -646,7 +657,22 @@ private fun buildChatItems(
         }
     }
     for (g in groups.asReversed()) out += g
+    // out 是从新到旧，所以这条落在最后、显示在屏幕最上面：上面那些只有本机还有
+    if (cachedCount > 0) out += ChatItem.CachedNote(cachedCount)
     return out
+}
+
+/** 缓存边界提示：上面那些是电脑上已经压缩掉、只有本机还留着的历史 */
+@Composable
+private fun CachedNote(count: Int) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Text("以上 $count 条来自本机缓存（电脑上已压缩）", style = Pi.Caption, color = Pi.Text3)
+    }
 }
 
 /** 折叠时只有一行状态；展开是每一步；再点开某一步才看到那一步的思考正文 */
@@ -659,7 +685,7 @@ private fun TurnBlock(
     onShift: (Int) -> Unit
 ) {
     val store = AppLocals.store
-    val key = "t:" + steps.first().id
+    val key = "t:" + steps.first().key
     val open = store.stepOpen[key] ?: false
     val working = live != null &&
         (live.streaming || live.thinking.isNotBlank() || live.tools.isNotEmpty())
@@ -751,7 +777,7 @@ private fun TurnBlock(
 @Composable
 private fun StepDetail(msg: Msg, onInnerToggle: () -> Unit = {}) {
     val store = AppLocals.store
-    val key = "s:" + msg.id
+    val key = "s:" + msg.key
     val open = store.stepOpen[key] ?: false
     Column(Modifier.fillMaxWidth().padding(start = 6.dp)) {
         if (msg.thinking.isNotBlank()) {

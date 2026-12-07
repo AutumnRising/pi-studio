@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import dev.pistudio.remote.net.Api
 import dev.pistudio.remote.net.ApiError
 import dev.pistudio.remote.net.Capabilities
+import dev.pistudio.remote.net.SessionCache
 import dev.pistudio.remote.net.CertPinNeeded
 import dev.pistudio.remote.net.CertUnknown
 import dev.pistudio.remote.net.DirListing
@@ -52,6 +53,9 @@ class ChatState(val paneId: String) {
      * 跟这个值对一下，比我们新就补拉一次消息（实测：后台期间生成的消息就是这么丢的）。
      */
     var seenUpdatedAt = 0L
+
+    /** 这次列表里有多少条是从本机缓存补进来的（电脑上已压缩掉） */
+    var cachedCount by mutableStateOf(0)
 }
 
 data class UiRequest(
@@ -76,6 +80,9 @@ data class DeleteTarget(val file: String, val name: String, val paneId: String?)
  * 手机不能因为等流而看起来「卡住」。
  */
 class Store(val prefs: Prefs, val api: Api) {
+
+    /** 本机消息缓存：电脑上压缩掉的歷史还能在手机上往上翻 */
+    val cache = SessionCache(prefs.appContext)
 
     companion object {
         // 服务端每 15 秒一条 `: ping` 心跳，静默阈值必须大于它，否则永远判成「要降级轮询」
@@ -234,6 +241,8 @@ class Store(val prefs: Prefs, val api: Api) {
             stop()
             prefs.forget()
             prefs.paired = false
+            // 退出配对就把缓存的对话内容一并清掉：那是电脑上聊的东西，不该留在手机上
+            cache.clear()
             connected = false
             panes = emptyList()
             chats.clear()
@@ -337,10 +346,14 @@ class Store(val prefs: Prefs, val api: Api) {
                 val id = data.optString("paneId")
                 val list = data.optJSONArray("messages")
                 if (list != null) {
-                    applyMessages(
-                        chat(id),
-                        (0 until list.length()).mapNotNull { i -> list.optJSONObject(i)?.let { Msg.from(it) } }
-                    )
+                    val msgs = (0 until list.length()).mapNotNull { i ->
+                        list.optJSONObject(i)?.let { Msg.from(it) }
+                    }
+                    // 缓存要读写文件，丢到 IO 线程去做
+                    scope.launch {
+                        val (merged, cached) = withContext(Dispatchers.IO) { mergeCache(id, msgs) }
+                        applyMessages(chat(id), merged, cached)
+                    }
                 }
             }
 
@@ -397,9 +410,9 @@ class Store(val prefs: Prefs, val api: Api) {
             // SSE 正常、也没新东西 → 不必拉整份消息（大会话几百条，不能每 5 秒拉一次）
             if (!full && pane.updatedAt <= state.seenUpdatedAt) return@launch
             try {
-                val msgs = withContext(Dispatchers.IO) { api.messages(paneId) }
+                val (msgs, cached) = withContext(Dispatchers.IO) { fetchMessages(paneId) }
                 state.live = withContext(Dispatchers.IO) { api.live(paneId) }
-                applyMessages(state, msgs)
+                applyMessages(state, msgs, cached)
                 // 取两者较大的：状态拉完与新消息之间可能又插了一条，
                 // 拿小的会导致下一轮又判成「落后」，无限重拉
                 state.seenUpdatedAt = maxOf(pane.updatedAt, msgs.lastOrNull()?.timestamp ?: 0L)
@@ -443,9 +456,9 @@ class Store(val prefs: Prefs, val api: Api) {
         scope.launch {
             val state = chat(paneId)
             try {
-                val msgs = withContext(Dispatchers.IO) { api.messages(paneId) }
+                val (msgs, cached) = withContext(Dispatchers.IO) { fetchMessages(paneId) }
                 state.live = withContext(Dispatchers.IO) { api.live(paneId) }
-                applyMessages(state, msgs)
+                applyMessages(state, msgs, cached)
                 state.loadedOnce = true
                 val pane = panes.firstOrNull { it.id == paneId }
                 state.seenUpdatedAt = maxOf(pane?.updatedAt ?: 0L, msgs.lastOrNull()?.timestamp ?: 0L)
@@ -525,7 +538,8 @@ class Store(val prefs: Prefs, val api: Api) {
         state.loading = true
         scope.launch {
             try {
-                applyMessages(state, withContext(Dispatchers.IO) { api.messages(paneId) })
+                val (list, cached) = withContext(Dispatchers.IO) { fetchMessages(paneId) }
+                applyMessages(state, list, cached)
                 state.live = withContext(Dispatchers.IO) { api.live(paneId) }
                 state.loadedOnce = true
                 state.seenUpdatedAt = maxOf(
@@ -592,7 +606,8 @@ class Store(val prefs: Prefs, val api: Api) {
                     "followUp" -> toast("这一步结束就发")
                 }
                 // 立刻回读一次，服务端事件可能比回执慢
-                applyMessages(state, withContext(Dispatchers.IO) { api.messages(paneId) })
+                val (list, cached) = withContext(Dispatchers.IO) { fetchMessages(paneId) }
+                applyMessages(state, list, cached)
             } catch (e: Exception) {
                 // 没发出去：把原文退回输入框，撤掉乐观气泡
                 state.messages = before
@@ -609,13 +624,75 @@ class Store(val prefs: Prefs, val api: Api) {
      * 直接覆盖会把乐观气泡吞掉（就是「发送后消息不显示」那个坑），
      * 所以合并：服务端列表 + 还没被服务端确认的本地气泡。
      */
-    private fun applyMessages(state: ChatState, server: List<Msg>) {
+    private fun applyMessages(state: ChatState, server: List<Msg>, cached: Int = 0) {
         val kept = state.pending.filter { local ->
             !server.any { it.role == "user" && it.text.trim() == local.text.trim() }
         }
         state.pending = kept
         state.messages = if (kept.isEmpty()) server else server + kept
+        state.cachedCount = cached
         state.loadedOnce = true
+    }
+
+    // —— 本机缓存 ——
+
+    private fun sessionFileOf(paneId: String): String =
+        panes.firstOrNull { it.id == paneId }?.sessionFile ?: ""
+
+    /** 服务端列表 + 本机缓存合并（读写文件，调用方要在 IO 线程里） */
+    private fun mergeCache(paneId: String, fresh: List<Msg>): Pair<List<Msg>, Int> =
+        cache.merge(sessionFileOf(paneId), fresh, prefs.cacheOn)
+
+    private suspend fun fetchMessages(paneId: String): Pair<List<Msg>, Int> =
+        mergeCache(paneId, api.messages(paneId))
+
+    /**
+     * 缓存开关在 Store 里留一份**可观察**镜像。
+     * 开关不能直接读 prefs.cacheOn：SharedPreferences 不是 Compose state，
+     * 点一下界面不重组，Toggle 里的 checked 停在旧值，下一次点就把 !true 写回去，
+     * 开关从此卡死（实测：pref 一直是 false，开关永远显示开着）。
+     */
+    var cacheOn by mutableStateOf(prefs.cacheOn)
+        private set
+
+    /** 缓存统计（会话数 / 条数 / 字节），给「我的 → 会话缓存」显示 */
+    var cacheStats by mutableStateOf(Triple(0, 0, 0L))
+        private set
+
+    /** 读缓存目录要碰文件，调用方别站在主线程上 */
+    suspend fun refreshCacheStats() {
+        cacheStats = withContext(Dispatchers.IO) { cache.stats() }
+    }
+
+    /** 开关入口（属性 setter 已经占了 setCacheOn 这个名字，别再撞） */
+    fun enableCache(on: Boolean) {
+        prefs.cacheOn = on
+        cacheOn = on
+        if (on) {
+            toast("本机缓存已开启")
+        } else {
+            cache.clear()
+            dropCached()
+            toast("已关闭并清空本机缓存")
+        }
+        scope.launch { refreshCacheStats() }
+    }
+
+    fun clearCache() {
+        cache.clear()
+        dropCached()
+        toast("本机缓存已清空")
+        scope.launch { refreshCacheStats() }
+    }
+
+    /** 缓存一清，屏幕上那些只来自缓存的消息也要立刻抹掉，不然提示没了、消息还挂着 */
+    private fun dropCached() {
+        chats.values.forEach { state ->
+            state.cachedCount = 0
+            if (state.messages.any { it.fromCache }) {
+                state.messages = state.messages.filterNot { it.fromCache }
+            }
+        }
     }
 
     fun stop(paneId: String) {

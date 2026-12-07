@@ -30,7 +30,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -43,13 +46,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.pistudio.remote.app.AppLocals
 
-/** 「我的」页与它的三个子页。 */
+/** 「我的」页与它的子页。 */
 @Composable
 fun MeScreen() {
     when (AppLocals.store.mePage) {
         "caps" -> CapabilitiesPage()
         "usage" -> UsagePage()
         "settings" -> SettingsPage()
+        "cache" -> CachePage()
         else -> MeHome()
     }
 }
@@ -62,6 +66,7 @@ private fun MeHome() {
     LaunchedEffect(Unit) {
         store.refreshState(silent = true)
         store.checkUpdate(AppLocals.versionCode)
+        store.refreshCacheStats()
     }
 
     LazyColumn(
@@ -175,6 +180,22 @@ private fun MeHome() {
             }
         }
 
+        item { SectionLabel("本机") }
+        item {
+            val cache = store.cacheStats
+            Panel {
+                ListRow(
+                    title = "会话缓存",
+                    subtitle = "电脑上压缩掉的歷史，手机上还能往上翻",
+                    detail = if (store.cacheOn) "${cache.first} 个 · ${fmtSizeLocal(cache.third)}" else "已关闭",
+                    leading = {
+                        Icon(Icons.Filled.Folder, null, tint = Pi.Text3, modifier = Modifier.size(19.dp))
+                    },
+                    onClick = { store.mePage = "cache" }
+                )
+            }
+        }
+
         item { SectionLabel("关于") }
         item {
             val info = store.update
@@ -217,6 +238,69 @@ private fun MeHome() {
             }
         }
         item { Spacer(Modifier.height(20.dp)) }
+    }
+}
+
+/** 本机会话缓存：开关、占用、清空 */
+@Composable
+private fun CachePage() {
+    val store = AppLocals.store
+    var tick by remember { mutableStateOf(0) }
+    var askClear by remember { mutableStateOf(false) }
+    LaunchedEffect(tick) {
+        store.refreshCacheStats()
+    }
+    val cache = store.cacheStats
+    Column(Modifier.fillMaxSize()) {
+        PiTopBar(title = "会话缓存", onBack = { store.mePage = "" })
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = Pi.PagePad),
+            verticalArrangement = Arrangement.spacedBy(Pi.Gap)
+        ) {
+            item { SectionLabel("留存") }
+            item {
+                Panel {
+                    ToggleRow("缓存会话记录", store.cacheOn) { store.enableCache(it) }
+                }
+            }
+            item {
+                Text(
+                    "电脑上上下文一压缩，更早的消息接口就不再返回（桌面端也一样）。手机把自己见过的消息" +
+                        "存在本机，就能继续往上翻；翻到旧历史时列表里会标出来。" +
+                        "只存文字与思考，图片还是回电脑上取。退出配对会一并清空。",
+                    style = Pi.Caption
+                )
+            }
+            item { SectionLabel("占用") }
+            item {
+                Panel {
+                    ListRow(title = "会话", subtitle = "${cache.first} 个")
+                    RowDivider()
+                    ListRow(title = "消息", subtitle = "${cache.second} 条")
+                    RowDivider()
+                    ListRow(title = "空间", subtitle = fmtSizeLocal(cache.third))
+                    RowDivider()
+                    ListRow(title = "清空缓存", danger = true, onClick = { askClear = true })
+                }
+            }
+            item { Spacer(Modifier.height(20.dp)) }
+        }
+    }
+    if (askClear) {
+        PiDialog(
+            title = "清空本机缓存？",
+            message = "已缓存的历史记录会从这台手机上删掉（电脑上当前的对话不受影响）。",
+            confirm = "清空",
+            danger = true,
+            onConfirm = {
+                store.clearCache()
+                askClear = false
+                tick++
+            },
+            onDismiss = { askClear = false }
+        )
     }
 }
 

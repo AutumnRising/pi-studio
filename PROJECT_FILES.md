@@ -229,7 +229,7 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 | 改 Git 面板 | `main/git.ts` + `RightPanel.tsx` 的 `GitTab` |
 | 改手机接入 | `main/remote/*`（`index` 总控与文件/权限、`server` 白名单与 `/api/image`、`terminal` 手机 shell、`mobile.html` 单页、`devices`/`tunnel`/`images`）+ `main/index.ts` 的 `remote:*` 与 `remote:action` 请求-应答 + `preload` 的 `remote.*` + `SettingsPage.tsx` 的 `RemoteCard` |
 | 改手机端图片（大小/格式/存放） | `main/remote/images.ts`（白名单、内容寻址、240 张上限）+ `server.ts` 的 `MAX_IMAGE_BYTES` / `MAX_IMAGES_TOTAL` / `parseImages` + `mobile.html` 的 `MAX_SHOTS` / `addFiles` / `readImageFile` |
-| 改手机 App（Kotlin + Compose） | `android/app/src/main/java/dev/pistudio/remote/`：`app/Store.kt`（状态、事件流、发送语义）、`net/Api.kt`（接口与 SSE）、`ui/*.kt`（各页面与基础件）、`ui/Theme.kt`+`ui/Widgets.kt`（视觉与控件）；版本号 `android/gradle.properties`；构建 `scripts/build-apk.mjs`；旧纯 Java 版参考 `android-legacy/java/dev/pistudio/remote/` |
+| 改手机 App（Kotlin + Compose） | `android/app/src/main/java/dev/pistudio/remote/`：`app/Store.kt`（状态、事件流、发送语义）、`net/Api.kt`（接口与 SSE）、`net/SessionCache.kt`（本机会话缓存：电脑上压缩掉的歷史靠它继续往上翻）、`ui/*.kt`（各页面与基础件）、`ui/Theme.kt`+`ui/Widgets.kt`（视觉与控件）；版本号 `android/gradle.properties`；构建 `scripts/build-apk.mjs`；旧纯 Java 版参考 `android-legacy/java/dev/pistudio/remote/` |
 | 改终端行为 | `main/terminal.ts` + `BottomPanel.tsx` |
 | 改窗口图标 / 托盘行为 | 图标：`resources/icon.png`（源图）→ `scripts/make-icon.py` 生成 `resources/icon.ico` 与 `resources/tray.ico` → `main/index.ts` 的 `appIconFile()`、`package.json` 的 `extraResources`；托盘：`main/tray.ts`（菜单与单击回到窗口）+ `main/index.ts`（`close` 拦截、`settings:update` 同步开关）+ `SettingsPage.tsx` 的「窗口与托盘」分区。**AUMID 与 `appId` 必须一致，且换图标后若任务栏仍是旧图，说明 Windows 按 AUMID 缓存了图标，要换新 AUMID 才刷新** |
 | 调整启动数据 | `main/index.ts` 的 `bootstrap()` 与 `shared/types.ts` 的 `BootstrapData` |

@@ -97,14 +97,43 @@ data class Msg(
     val input: Int,
     val output: Int,
     val cost: Double,
-    val noteKind: String
+    val noteKind: String,
+    /**
+     * 稳定指纹：`角色 + 毫秒时间戳 + 内容摘要`。
+     *
+     * 为什么不用服务端的 id：那是 `a-0 / u-1` 这种**位置编号**，上下文一压缩、
+     * 窗口起点一变，同一条消息就换个 id（实测）。本机缓存要跟服务端列表对齐、
+     * LazyColumn 也要靠它当 key（id 变了会整列重建、列表会跳），所以自己算一个。
+     * 工具只取 id+名字、**不含状态**：状态回填不该改变一条消息的身份。
+     */
+    val key: String = "",
+    /** 这条只来自本机缓存（电脑上已经把它压缩掉了） */
+    val fromCache: Boolean = false
 ) {
     val isUser get() = role == "user"
     val isNote get() = role == "note"
     val isAssistant get() = role == "assistant"
 
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("role", role)
+        put("text", text)
+        if (thinking.isNotEmpty()) put("thinking", thinking)
+        if (tools.isNotEmpty()) {
+            put("tools", JSONArray(tools.map {
+                JSONObject().put("id", it.id).put("name", it.name).put("status", it.status)
+            }))
+        }
+        if (images.isNotEmpty()) put("images", JSONArray(images))
+        put("timestamp", timestamp)
+        if (input > 0 || output > 0 || cost > 0.0) {
+            put("usage", JSONObject().put("input", input).put("output", output).put("cost", cost))
+        }
+        if (noteKind.isNotEmpty()) put("noteKind", noteKind)
+    }
+
     companion object {
-        fun from(o: JSONObject) = Msg(
+        fun from(o: JSONObject, cached: Boolean = false) = Msg(
             id = o.optString("id"),
             role = o.optString("role"),
             text = o.optString("text"),
@@ -118,8 +147,37 @@ data class Msg(
             input = o.optJSONObject("usage")?.optInt("input") ?: 0,
             output = o.optJSONObject("usage")?.optInt("output") ?: 0,
             cost = o.optJSONObject("usage")?.optDouble("cost") ?: 0.0,
-            noteKind = o.optString("noteKind")
+            noteKind = o.optString("noteKind"),
+            key = keyOf(
+                o.optString("role"),
+                o.optLong("timestamp"),
+                o.optString("text"),
+                o.optString("thinking"),
+                o.optJSONArray("tools").toList {
+                    ToolRef(it.optString("id"), it.optString("name"), it.optString("status"))
+                },
+                o.optJSONArray("images").toStringList()
+            ),
+            fromCache = cached
         )
+
+        /** 算稳定指纹（见 [Msg.key]） */
+        fun keyOf(
+            role: String,
+            ts: Long,
+            text: String,
+            thinking: String,
+            tools: List<ToolRef>,
+            images: List<String>
+        ): String {
+            val body = text + "\u0001" + thinking + "\u0001" +
+                tools.joinToString(",") { it.id + ":" + it.name } + "\u0001" + images.joinToString(",")
+            val d = java.security.MessageDigest.getInstance("SHA-1")
+                .digest(body.toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder(role.take(1) + "-").append(ts).append('-')
+            for (i in 0 until 6) sb.append(String.format("%02x", d[i]))
+            return sb.toString()
+        }
     }
 }
 

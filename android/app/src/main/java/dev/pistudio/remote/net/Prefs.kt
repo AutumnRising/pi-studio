@@ -12,6 +12,9 @@ import java.util.UUID
 class Prefs(context: Context) {
 
     private val ctx = context.applicationContext
+
+    /** 给会话缓存用（它要在 filesDir 下读写文件） */
+    val appContext: Context get() = ctx
     private val sp = ctx.getSharedPreferences("pi-remote", Context.MODE_PRIVATE)
 
     /** 稳定设备标识：同一台手机重新配对会复用电脑上的那条设备记录 */
@@ -49,6 +52,14 @@ class Prefs(context: Context) {
     var paired: Boolean
         get() = sp.getBoolean("paired", false)
         set(v) = sp.edit().putBoolean("paired", v).apply()
+
+    /**
+     * 本机缓存会话记录（默认开）：电脑上上下文一压缩，更早的消息接口就不给了，
+     * 手机把见过的存一份就能继续往上翻。关掉会立刻清掉已有缓存。
+     */
+    var cacheOn: Boolean
+        get() = sp.getBoolean("cacheOn", true)
+        set(v) = sp.edit().putBoolean("cacheOn", v).apply()
 
     var deviceId: String
         get() = sp.getString("deviceId", "") ?: ""
