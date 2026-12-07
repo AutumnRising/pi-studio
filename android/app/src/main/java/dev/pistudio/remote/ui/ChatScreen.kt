@@ -165,7 +165,7 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
     ) {
         PiTopBar(
             title = pane?.title ?: "对话",
-            subtitle = listOf(pane?.projectName ?: "", relTime(pane?.updatedAt ?: 0))
+            subtitle = listOf(pane?.projectName ?: "", relTime(pane?.updatedAt ?: 0), store.syncLabel())
                 .filter { it.isNotEmpty() }
                 .joinToString(" · "),
             // 左上角是会话列表（侧边栏），不是返回：对话页本身是第一个页签
@@ -178,6 +178,22 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
                 })
             }
         )
+
+        if (store.offline) {
+            // 断线必须说清楚并可一键重试：以前只能对着旧消息猜「到底有没有新的」
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Pi.BgSoft)
+                    .clickable { store.retrySync() }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("连不上电脑，点按重试", style = Pi.Small, color = Pi.Danger)
+            }
+            Spacer(Modifier.height(6.dp))
+        }
 
         // 反向列表：最新消息锚在底部，生成中的文字往上长，
         // 这样进会话天然停在最新一条，流式输出也不会把阅读位置顶走。
@@ -357,10 +373,17 @@ private fun AssistantBlock(
             .combinedClickable(onClick = {}, onLongClick = onLong)
     ) {
         // 一轮里常见的是「想了一下 + 调了几个工具 + 说一句话」。
-        // 前两件压成一行可展开的摘要，否则整屏都是灰块，读不动正题。
+        // 时间和 token 呌到摘要同一行里：否则一条消息占两行，
+        // 长任务刷屏刷到止经回复看不见（用户第二次报这个）。
         val thinking = message.thinking
-        if (thinking.isNotBlank() || message.tools.isNotEmpty()) {
-            StepRow(thinking, message.tools, key = "m:" + message.id)
+        val usage = if (message.input > 0 || message.output > 0) {
+            "↑${fmtTokens(message.input)} ↓${fmtTokens(message.output)}" +
+                (if (message.cost > 0) " · ${fmtCost(message.cost)}" else "")
+        } else ""
+        val meta = listOf(clock(message.timestamp), usage).filter { it.isNotEmpty() }.joinToString(" ")
+        val hasStep = thinking.isNotBlank() || message.tools.isNotEmpty()
+        if (hasStep) {
+            StepRow(thinking, message.tools, key = "m:" + message.id, meta = meta)
             if (message.text.isNotBlank()) Spacer(Modifier.height(8.dp))
         }
         if (message.text.isNotEmpty()) {
@@ -370,11 +393,7 @@ private fun AssistantBlock(
             Spacer(Modifier.height(6.dp))
             ImageStrip(message.images, onImage)
         }
-        val usage = if (message.input > 0 || message.output > 0) {
-            "↑${fmtTokens(message.input)} ↓${fmtTokens(message.output)}" +
-                (if (message.cost > 0) " · ${fmtCost(message.cost)}" else "")
-        } else ""
-        Row(
+        if (!hasStep) Row(
             Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp),
@@ -423,7 +442,8 @@ private fun StepRow(
     thinking: String,
     tools: List<dev.pistudio.remote.net.ToolRef>,
     key: String,
-    live: Boolean = false
+    live: Boolean = false,
+    meta: String = ""
 ) {
     val store = AppLocals.store
     // 展开状态存 Store：流式期间 thinking.length 每帧都在变，以前 remember(length)
@@ -450,6 +470,11 @@ private fun StepRow(
             )
             Spacer(Modifier.width(6.dp))
             Text(parts.joinToString(" · "), style = Pi.Small, color = Pi.Text2)
+            if (meta.isNotEmpty()) {
+                // 时间与 token 挤到右边，不再单独占一行
+                Spacer(Modifier.weight(1f))
+                Text(meta, style = Pi.Caption, color = Pi.Text3, maxLines = 1)
+            }
         }
         if (expanded) {
             if (thinking.isNotBlank()) {
@@ -693,16 +718,20 @@ private fun Composer(
                         minLines = if (expanded) 2 else 1,
                         maxLines = if (expanded) 8 else 1,
                         contentPadding = PaddingValues(
-                            horizontal = 6.dp,
-                            vertical = if (expanded) 8.dp else 12.dp
+                            start = 6.dp,
+                            // 右侧多留一截：字排到边上时手指容易按到旁边的停止键
+                            end = 16.dp,
+                            top = if (expanded) 8.dp else 12.dp,
+                            bottom = if (expanded) 8.dp else 12.dp
                         ),
                         onFocusChange = { focused = it },
                         modifier = Modifier.background(Color.Transparent)
                     )
                 }
+                Spacer(Modifier.width(12.dp))
                 Box(
                     Modifier
-                        .size(38.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
                         .background(
                             when {
@@ -719,13 +748,13 @@ private fun Composer(
                     if (sending) {
                         CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                     } else if (streaming) {
-                        Icon(Icons.Filled.Stop, "停止", tint = Color.White, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Filled.Stop, "停止", tint = Color.White, modifier = Modifier.size(14.dp))
                     } else {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowForward,
                             "发送",
                             tint = Color.White,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }

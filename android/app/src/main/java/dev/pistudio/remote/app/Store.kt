@@ -46,6 +46,12 @@ class ChatState(val paneId: String) {
     var loadedOnce by mutableStateOf(false)
     /** 已发出、但服务端列表里还没出现的气泡 */
     var pending by mutableStateOf<List<Msg>>(emptyList())
+    /**
+     * 我们已经看到的服务端更新时间戳。
+     * 事件不会重放，所以正确性不能只靠事件：定期拿 /api/state 里的 pane.updatedAt
+     * 跟这个值对一下，比我们新就补拉一次消息（实测：后台期间生成的消息就是这么丢的）。
+     */
+    var seenUpdatedAt = 0L
 }
 
 data class UiRequest(
@@ -83,6 +89,12 @@ class Store(val prefs: Prefs, val api: Api) {
     var connectError by mutableStateOf("")
     var offline by mutableStateOf(false)
     var streamingBySse by mutableStateOf(false)
+    /** 「同步中 / 已同步 / 连接中断」：断流期间落下的消息不会重放，
+     *  没有状态标识的话用户只能靠「消息时间对不对」自己猜有没有新东西 */
+    var syncing by mutableStateOf(false)
+        private set
+    var lastSyncAt by mutableStateOf(0L)
+        private set
     var panes by mutableStateOf<List<PaneInfo>>(emptyList())
     var permissions by mutableStateOf(dev.pistudio.remote.net.Permissions.none)
     var library by mutableStateOf(Library(emptyList(), emptyList()))
@@ -155,8 +167,13 @@ class Store(val prefs: Prefs, val api: Api) {
             return
         }
         connected = true
+        // 回到前台：网络可能已经换了（WiFi ↔ 4G），池里那些半开连接只会让每个请求都先等满超时
+        api.evictConnections()
         refreshState()
         refreshLibrary()
+        // 关键：事件不会重放，回前台必须把当前会话整份补拉一次，
+        // 否则后台期间生成的消息永远看不到（要等用户自己发一条才被顶出来）
+        resyncAfterGap()
         startEventLoop()
     }
 
@@ -239,6 +256,8 @@ class Store(val prefs: Prefs, val api: Api) {
                 }
                 streamingBySse = false
                 if (!isActive) break
+                // 这条流结束了（报错 / 服务端关闭 / 读超时）：先把落下的补回来，再重连
+                resyncAfterGap()
                 if (!ok) {
                     delay(2000)
                 }
@@ -251,9 +270,12 @@ class Store(val prefs: Prefs, val api: Api) {
                 if (quiet > IDLE_TO_POLL_MS) {
                     // 一上来 lastEventAt 还是 0，别把「刚启动」当成「流断了」
                     streamingBySse = false
-                    pollOnce()
+                    // 流看起来死了：整份重拉一次
+                    pollOnce(full = true)
                 } else {
                     streamingBySse = true
+                    // SSE 活着也要对账：事件丢了是静默的，不会报错
+                    pollOnce(full = false)
                 }
             }
         }
@@ -263,6 +285,8 @@ class Store(val prefs: Prefs, val api: Api) {
     private fun onEvent(event: String, data: JSONObject): Boolean {
         lastEventAt = System.currentTimeMillis()
         streamingBySse = true
+        lastSyncAt = System.currentTimeMillis()
+        offline = false
         when (event) {
             "hello" -> {
                 permissions = dev.pistudio.remote.net.Permissions.from(data.optJSONObject("permissions"))
@@ -343,23 +367,37 @@ class Store(val prefs: Prefs, val api: Api) {
     }
 
     /** 轮询兜底：状态 + 当前对话的 live/消息 */
-    private fun pollOnce() {
+    private fun pollOnce(full: Boolean) {
         scope.launch {
-            refreshState(silent = true)
-            val paneId = chatPaneId
-            if (paneId != null) {
-                val state = chat(paneId)
-                try {
-                    val live = withContext(Dispatchers.IO) { api.live(paneId) }
-                    state.live = live
-                    if (state.messages.isEmpty() || live.streaming || state.loadedOnce) {
-                        applyMessages(state, withContext(Dispatchers.IO) { api.messages(paneId) })
-                        state.loadedOnce = true
-                    }
-                    state.sending = false
-                } catch (_: Exception) {
-                    // 轮询失败不弹提示：断网时每秒都会进来这里
-                }
+            // /api/state 很便宜（几个 pane），拿它当「有没有新东西」的错错器
+            val fresh = try {
+                withContext(Dispatchers.IO) { api.state() }
+            } catch (e: Exception) {
+                offline = true
+                return@launch
+            }
+            panes = fresh.panes.sortedByDescending { it.updatedAt }
+            permissions = fresh.permissions
+            prefs.deviceLabel = fresh.device.name
+            offline = false
+            connected = true
+            lastSyncAt = System.currentTimeMillis()
+            val paneId = chatPaneId ?: return@launch
+            val pane = panes.firstOrNull { it.id == paneId } ?: return@launch
+            val state = chat(paneId)
+            // SSE 正常、也没新东西 → 不必拉整份消息（大会话几百条，不能每 5 秒拉一次）
+            if (!full && pane.updatedAt <= state.seenUpdatedAt) return@launch
+            try {
+                val msgs = withContext(Dispatchers.IO) { api.messages(paneId) }
+                state.live = withContext(Dispatchers.IO) { api.live(paneId) }
+                applyMessages(state, msgs)
+                // 取两者较大的：状态拉完与新消息之间可能又插了一条，
+                // 拿小的会导致下一轮又判成「落后」，无限重拉
+                state.seenUpdatedAt = maxOf(pane.updatedAt, msgs.lastOrNull()?.timestamp ?: 0L)
+                state.loadedOnce = true
+            } catch (e: Exception) {
+                // 轮询失败不弹提示：断网时每 5 秒都会进来这里
+                offline = true
             }
         }
     }
@@ -368,6 +406,7 @@ class Store(val prefs: Prefs, val api: Api) {
 
     fun refreshState(silent: Boolean = false) {
         scope.launch {
+            syncing = true
             try {
                 val state = withContext(Dispatchers.IO) { api.state() }
                 panes = state.panes.sortedByDescending { it.updatedAt }
@@ -375,11 +414,57 @@ class Store(val prefs: Prefs, val api: Api) {
                 prefs.deviceLabel = state.device.name
                 offline = false
                 connected = true
+                lastSyncAt = System.currentTimeMillis()
             } catch (e: Exception) {
                 offline = true
                 if (!silent) surface(e)
+            } finally {
+                syncing = false
             }
         }
+    }
+
+    /**
+     * 补拉：事件流不会重放断线期间的事件，所以每次「重连 / 回前台」都得整份拉一次，
+     * 否则就是用户报的那个现象：会话停在离开前的那一条，发条新消息才「刷」地一下全出来。
+     */
+    fun resyncAfterGap() {
+        refreshState(silent = true)
+        val paneId = chatPaneId ?: return
+        scope.launch {
+            val state = chat(paneId)
+            try {
+                val msgs = withContext(Dispatchers.IO) { api.messages(paneId) }
+                state.live = withContext(Dispatchers.IO) { api.live(paneId) }
+                applyMessages(state, msgs)
+                state.loadedOnce = true
+                val pane = panes.firstOrNull { it.id == paneId }
+                state.seenUpdatedAt = maxOf(pane?.updatedAt ?: 0L, msgs.lastOrNull()?.timestamp ?: 0L)
+                offline = false
+                lastSyncAt = System.currentTimeMillis()
+            } catch (e: Exception) {
+                // 不弹提示：回前台时可能真的还没网，轮询会继续试
+                offline = true
+            }
+        }
+    }
+
+    /**
+     * 顶栏那枚状态文字。判据只用「最近一次成功对账的时间」：
+     * 对账每 5 秒一次（pollOnce），所以「已同步」是真能说「服务端最新的我拿到了」；
+     * 别拿 streamingBySse 当判据——SSE 安静超过 40 秒就会标成轮询，那样会永远显示「同步中」。
+     */
+    fun syncLabel(): String = when {
+        offline -> "连接中断"
+        syncing || lastSyncAt == 0L || System.currentTimeMillis() - lastSyncAt > 20_000 -> "同步中…"
+        else -> "已同步"
+    }
+
+    /** 用户点「连接中断」那一行：丢掉旧连接、立刻重连 + 补拉 */
+    fun retrySync() {
+        api.evictConnections()
+        resyncAfterGap()
+        startEventLoop()
     }
 
     fun refreshLibrary() {
@@ -434,6 +519,10 @@ class Store(val prefs: Prefs, val api: Api) {
                 applyMessages(state, withContext(Dispatchers.IO) { api.messages(paneId) })
                 state.live = withContext(Dispatchers.IO) { api.live(paneId) }
                 state.loadedOnce = true
+                state.seenUpdatedAt = maxOf(
+                    panes.firstOrNull { it.id == paneId }?.updatedAt ?: 0L,
+                    state.messages.lastOrNull()?.timestamp ?: 0L
+                )
             } catch (e: Exception) {
                 surface(e)
             } finally {

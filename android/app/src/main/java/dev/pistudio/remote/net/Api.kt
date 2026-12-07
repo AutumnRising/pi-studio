@@ -161,12 +161,21 @@ class Api(val prefs: Prefs) {
             .build()
     }
 
-    /** SSE 不能设读超时（心跳 15 秒，但隧道偶尔整段静默），单独一个客户端 */
+    /**
+     * SSE 单独一个客户端。读超时不能设 0：服务端心跳 15 秒一次，45 秒没动静就是这条流已经死了
+     * （手机后台被冻、WiFi 切 4G 之后 socket 多半是半开的，永远不会报错也永远收不到）。
+     * 不设超时的话事件协程就卡在那里，整个会话再也不会重连——「回前台后新消息不出现」就是这么来的。
+     */
     private val streamClient: OkHttpClient by lazy {
         baseClient.newBuilder()
-            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
+    }
+
+    /** 网络切换后池里的连接基本是半开的，重试前先丢掉，否则每个请求都要先等满超时 */
+    fun evictConnections() {
+        baseClient.connectionPool.evictAll()
     }
 
     private fun sslContext(): SSLContext {
