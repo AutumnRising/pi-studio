@@ -7,8 +7,9 @@ _shots/
 _research/
 .shots/
 
-# 本地工作记忆与调试脚本，不属于产品代码
+# 本地工作记忆、agent 约定与调试脚本，不属于产品代码
 .workbuddy/
+AGENTS.md
 
 *.log
 npm-debug.log*
@@ -26,6 +27,15 @@ test-project/
 android/build/
 android/libs/
 android/keystore/
+android/.gradle/
+android/.kotlin/
+android/app/build/
+# 本机 SDK 路径，换台机器就不对，AGP 会自己要
+android/local.properties
+# 旧手机端（2.1.2 纯 Java 版）冻结在这里，产物同样不入库
+android-legacy/build/
+android-legacy/libs/
+android-legacy/keystore/
 dist-android/
 
 # 发布流水线的中间产物

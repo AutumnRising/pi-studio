@@ -1,0 +1,641 @@
+package dev.pistudio.remote.net
+
+import android.util.Base64
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+
+class ApiError(val code: Int, message: String) : Exception(message)
+
+/** 自签 / 域名不匹配的证书：让界面摆出证书信息，用户确认后固定下来 */
+class CertPinNeeded(
+    val hostPort: String,
+    val subject: String,
+    val sans: String,
+    val validUntil: String,
+    val fingerprint: String
+) : Exception("服务器证书没有被信任")
+
+/** 两次握手都拿不到证书（常见于把 https 地址填在只有明文的 TCP 隧道上） */
+class CertUnknown(val hostPort: String, val reason: String) : Exception("证书校验没通过：$reason")
+
+/** 证书固定：先按系统信任链校验，失败时只认这台主机上用户确认过的那张指纹 */
+class PinTrustManager(private val prefs: Prefs) : X509TrustManager {
+
+    companion object {
+        /** 握手发生在发起请求的那条线程上，用 ThreadLocal 把 host:port 带进 TrustManager */
+        val current = ThreadLocal<String?>()
+
+        fun fingerprintOf(cert: X509Certificate): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        private fun systemDelegate(): X509TrustManager {
+            val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            factory.init(null as java.security.KeyStore?)
+            return factory.trustManagers.first { it is X509TrustManager } as X509TrustManager
+        }
+    }
+
+    private val delegate = systemDelegate()
+
+    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
+        delegate.checkClientTrusted(chain, authType)
+
+    override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+        try {
+            delegate.checkServerTrusted(chain, authType)
+            return
+        } catch (e: CertificateException) {
+            val hostPort = current.get()
+            val leaf = chain.firstOrNull()
+            if (hostPort == null || leaf == null) {
+                throw CertUnknown(hostPort ?: "未知地址", e.message ?: "握手没有返回证书")
+            }
+            if (prefs.pin(hostPort) == fingerprintOf(leaf)) return
+            throw CertPinNeeded(hostPort, commonName(leaf), names(leaf), validUntil(leaf), fingerprintOf(leaf))
+        }
+    }
+
+    override fun getAcceptedIssuers(): Array<X509Certificate> = delegate.acceptedIssuers
+
+    private fun commonName(cert: X509Certificate): String {
+        val dn = cert.subjectX500Principal.name
+        return Regex("CN=([^,]+)").find(dn)?.groupValues?.get(1) ?: dn
+    }
+
+    private fun names(cert: X509Certificate): String = try {
+        cert.subjectAlternativeNames
+            ?.mapNotNull { if (it[0] as? Int == 2) it[1] as? String else null }
+            ?.take(3)?.joinToString(" 等 ") ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun validUntil(cert: X509Certificate): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cert.notAfter)
+}
+
+/**
+ * 遥控服务的唯一出口。
+ * 约定：只走白名单接口；cookie 手工按主机存（服务端是 HttpOnly，OkHttp 的 CookieJar 校验
+ * 对 token 字符太挑，容易整条丢掉）；401 一律当「设备被移除」处理。
+ */
+class Api(val prefs: Prefs) {
+
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private val trustManager = PinTrustManager(prefs)
+
+    private val baseClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .sslSocketFactory(sslContext().socketFactory, trustManager)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val url = request.url
+                val standard = (url.scheme == "https" && url.port == 443) ||
+                    (url.scheme == "http" && url.port == 80)
+                PinTrustManager.current.set(if (standard) url.host else "${url.host}:${url.port}")
+                val builder = request.newBuilder()
+                    .header("accept", "application/json")
+                    .header("x-device-name", prefs.deviceName)
+                val cookie = prefs.cookies(url.host)
+                if (cookie.isNotEmpty()) builder.header("cookie", cookie)
+                // 免费 ngrok 会给无 cookie 的浏览器请求插一层提示页
+                if (url.host.endsWith("ngrok-free.app") || url.host.endsWith("ngrok.io")) {
+                    builder.header("ngrok-skip-browser-warning", "1")
+                }
+                chain.proceed(builder.build()).also { captureCookies(it) }
+            }
+            .build()
+    }
+
+    /** SSE 不能设读超时（心跳 15 秒，但隧道偶尔整段静默），单独一个客户端 */
+    private val streamClient: OkHttpClient by lazy {
+        baseClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    private fun sslContext(): SSLContext {
+        val context = SSLContext.getInstance("TLS")
+        context.init(null, arrayOf(trustManager), SecureRandom())
+        return context
+    }
+
+    /** 给 Coil 用：图片也要带 cookie 与证书指纹，必须共用这个客户端 */
+    fun imageClient(): OkHttpClient = baseClient
+
+    fun absolute(pathOrUrl: String): String {
+        if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) return pathOrUrl
+        val base = prefs.baseUrl
+        if (base.isEmpty()) return pathOrUrl
+        return base + (if (pathOrUrl.startsWith("/")) pathOrUrl else "/$pathOrUrl")
+    }
+
+    private fun captureCookies(response: Response) {
+        val host = response.request.url.host
+        val sets = response.headers("set-cookie")
+        if (sets.isEmpty()) return
+        val merged = LinkedHashMap<String, String>()
+        prefs.cookies(host).split(";").forEach {
+            val pair = it.trim()
+            val eq = pair.indexOf('=')
+            if (eq > 0) merged[pair.substring(0, eq)] = pair.substring(eq + 1)
+        }
+        for (raw in sets) {
+            val pair = raw.substringBefore(';').trim()
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            val name = pair.substring(0, eq)
+            val value = pair.substring(eq + 1)
+            if (value.isBlank() || raw.contains("Max-Age=0", true)) merged.remove(name)
+            else merged[name] = value
+        }
+        prefs.saveCookies(host, merged.entries.joinToString("; ") { "${it.key}=${it.value}" })
+    }
+
+    /** 配对用的 token：cookie 里那条 pi_remote，同时以 Bearer 再发一次，抗中间层剥 cookie */
+    private fun token(): String =
+        prefs.cookies(prefs.baseUrl.substringAfter("://").substringBefore("/").substringBefore(":"))
+            .split(";")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("pi_remote=") }
+            ?.substringAfter('=')
+            .orEmpty()
+
+    private fun run(request: Request): Pair<Int, String> {
+        try {
+            baseClient.newCall(request).execute().use { response ->
+                val body = response.body?.string() ?: ""
+                return response.code to body
+            }
+        } catch (e: Exception) {
+            throw translate(e)
+        }
+    }
+
+    private fun translate(e: Throwable): Throwable {
+        var cause: Throwable? = e
+        while (cause != null) {
+            if (cause is CertPinNeeded || cause is CertUnknown) return cause
+            cause = cause.cause
+        }
+        if (e is SSLException) {
+            val hostPort = PinTrustManager.current.get() ?: "服务器"
+            return CertUnknown(hostPort, e.message ?: "TLS 握手失败")
+        }
+        val message = e.message ?: e.javaClass.simpleName
+        val host = PinTrustManager.current.get() ?: ""
+        return when {
+            message.contains("ECONNREFUSED", true) || message.contains("Failed to connect", true) ->
+                ApiError(0, "连不上 $host：电脑上的服务或隧道可能没起来")
+            message.contains("timeout", true) || message.contains("timed out", true) ->
+                ApiError(0, "连接超时：网络或隧道太慢")
+            message.contains("Unable to resolve host", true) ->
+                ApiError(0, "域名解析失败：地址可能填错了")
+            message.contains("Canceled", true) -> ApiError(0, "已取消")
+            else -> ApiError(0, message)
+        }
+    }
+
+    private fun request(method: String, path: String, body: okhttp3.RequestBody?): Request {
+        val builder = Request.Builder().url(absolute(path))
+        val auth = token()
+        if (auth.isNotEmpty()) builder.header("authorization", "Bearer $auth")
+        builder.method(method, body)
+        return builder.build()
+    }
+
+    private fun decode(code: Int, text: String): JSONObject {
+        val json = try {
+            if (text.isBlank()) JSONObject() else JSONObject(text)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        if (code in 200..299) return json
+        val message = json.optString("error").ifBlank { "服务返回 $code" }
+        throw ApiError(code, message)
+    }
+
+    // —— 请求基元 ——
+
+    suspend fun get(path: String): JSONObject {
+        val (code, text) = run(request("GET", path, null))
+        return decode(code, text)
+    }
+
+    suspend fun post(path: String, body: JSONObject): JSONObject {
+        val (code, text) = run(request("POST", path, body.toString().toRequestBody(jsonMedia)))
+        return decode(code, text)
+    }
+
+    suspend fun postEmpty(path: String): JSONObject {
+        val (code, text) = run(request("POST", path, "".toRequestBody(jsonMedia)))
+        return decode(code, text)
+    }
+
+    suspend fun postRaw(path: String, bytes: ByteArray): JSONObject {
+        val (code, text) = run(request("POST", path, bytes.toRequestBody("application/octet-stream".toMediaType())))
+        return decode(code, text)
+    }
+
+    suspend fun bytes(path: String): ByteArray {
+        try {
+            baseClient.newCall(request("GET", path, null)).execute().use { response ->
+                if (!response.isSuccessful) throw ApiError(response.code, "下载失败 ${response.code}")
+                return response.body?.bytes() ?: ByteArray(0)
+            }
+        } catch (e: Exception) {
+            throw translate(e)
+        }
+    }
+
+    // —— 配对与状态 ——
+
+    suspend fun pair(code: String): DeviceInfo {
+        val body = JSONObject()
+            .put("code", code)
+            .put("name", prefs.deviceName)
+            .put("clientId", prefs.clientId)
+        val (status, text) = run(request("POST", "/api/pair", body.toString().toRequestBody(jsonMedia)))
+        val json = decode(status, text)
+        val device = json.optJSONObject("device") ?: JSONObject()
+        return DeviceInfo(device.optString("id"), device.optString("name"))
+    }
+
+    suspend fun state(): ServerState {
+        val json = get("/api/state")
+        val device = json.optJSONObject("device") ?: JSONObject()
+        return ServerState(
+            device = DeviceInfo(device.optString("id"), device.optString("name")),
+            panes = json.optJSONArray("panes").toList { PaneInfo.from(it) },
+            permissions = Permissions.from(json.optJSONObject("permissions"))
+        )
+    }
+
+    suspend fun leave() = postEmpty("/api/leave")
+
+    suspend fun update(versionCode: Int): UpdateInfo {
+        val json = get("/api/update?code=$versionCode")
+        val app = json.optJSONObject("app") ?: JSONObject()
+        return UpdateInfo(
+            desktop = json.optString("desktop"),
+            apkName = app.optString("versionName"),
+            apkCode = app.optInt("versionCode"),
+            apkSize = app.optLong("size"),
+            hasUpdate = json.optBoolean("hasUpdate")
+        )
+    }
+
+    // —— 会话 ——
+
+    suspend fun library(): Library = Library.from(get("/api/library"))
+
+    suspend fun openSession(file: String, cwd: String, title: String): String {
+        val body = JSONObject().put("file", file).put("cwd", cwd)
+        if (title.isNotEmpty()) body.put("title", title)
+        return post("/api/open", body).optString("paneId")
+    }
+
+    suspend fun newSession(projectId: String): String =
+        post("/api/new", JSONObject().put("projectId", projectId)).optString("paneId")
+
+    suspend fun closePane(paneId: String) = post("/api/pane/close", JSONObject().put("paneId", paneId))
+
+    suspend fun messages(paneId: String): List<Msg> =
+        get("/api/messages?paneId=${java.net.URLEncoder.encode(paneId, "UTF-8")}")
+            .optJSONArray("messages").toList { Msg.from(it) }
+
+    suspend fun live(paneId: String): LiveState =
+        LiveState.from(get("/api/live?paneId=${java.net.URLEncoder.encode(paneId, "UTF-8")}"))
+
+    /**
+     * 发送。mode 回执说明这条实际怎么进去的：direct / steer / followUp。
+     * queue=true 带 steer（不打断），interrupt=true 先中止当前轮再发。
+     */
+    suspend fun prompt(
+        paneId: String,
+        text: String,
+        images: List<Pair<String, String>>,
+        queue: Boolean,
+        interrupt: Boolean
+    ): String {
+        val body = JSONObject().put("paneId", paneId).put("text", text)
+        if (queue) body.put("queue", true)
+        if (interrupt) body.put("interrupt", true)
+        if (images.isNotEmpty()) {
+            val array = JSONArray()
+            for ((base64, mime) in images) {
+                array.put(JSONObject().put("type", "image").put("data", base64).put("mimeType", mime))
+            }
+            body.put("images", array)
+        }
+        return post("/api/prompt", body).optString("mode", "direct")
+    }
+
+    suspend fun abort(paneId: String) = post("/api/abort", JSONObject().put("paneId", paneId))
+
+    suspend fun respondUi(paneId: String, id: String, payload: JSONObject) {
+        val body = JSONObject().put("paneId", paneId).put("id", id)
+        for (key in listOf("confirmed", "cancelled")) {
+            if (payload.has(key)) body.put(key, payload.getBoolean(key))
+        }
+        if (payload.has("value")) body.put("value", payload.getString("value"))
+        post("/api/ui", body)
+    }
+
+    // —— 管理面 ——
+
+    suspend fun renameSession(file: String, name: String, paneId: String?) {
+        val body = JSONObject().put("file", file).put("name", name)
+        if (!paneId.isNullOrBlank()) body.put("paneId", paneId)
+        post("/api/session/rename", body)
+    }
+
+    suspend fun deleteSession(file: String) = post("/api/session/delete", JSONObject().put("file", file))
+
+    suspend fun forkSession(file: String, role: String, timestamp: Long, text: String?): JSONObject {
+        val body = JSONObject()
+            .put("file", file)
+            .put("role", role)
+            .put("timestamp", timestamp)
+        if (!text.isNullOrEmpty()) body.put("text", text)
+        return post("/api/session/fork", body)
+    }
+
+    suspend fun models(): List<PaneModel> =
+        get("/api/models").optJSONArray("panes").toList { pane ->
+            PaneModel(
+                paneId = pane.optString("paneId"),
+                title = pane.optString("title"),
+                model = pane.optString("model"),
+                thinking = pane.optString("thinking"),
+                levels = pane.optJSONArray("levels").toStringList(),
+                models = pane.optJSONArray("models").toList { m ->
+                    ModelEntry(
+                        key = m.optString("key"),
+                        name = m.optString("name"),
+                        provider = m.optString("provider"),
+                        reasoning = m.optBoolean("reasoning")
+                    )
+                }
+            )
+        }
+
+    suspend fun setModel(paneId: String, key: String) =
+        post("/api/pane-model", JSONObject().put("paneId", paneId).put("model", key))
+
+    suspend fun setThinking(paneId: String, level: String) =
+        post("/api/pane-model", JSONObject().put("paneId", paneId).put("thinking", level))
+
+    suspend fun capabilities(projectPath: String): Capabilities = capabilitiesFrom(
+        get("/api/capabilities?projectPath=${q(projectPath)}")
+    )
+
+    suspend fun setCapability(
+        kind: String,
+        id: String,
+        scope: String,
+        enabled: Boolean,
+        projectPath: String
+    ): Capabilities = capabilitiesFrom(
+        post(
+            "/api/capability",
+            JSONObject()
+                .put("kind", kind)
+                .put("id", id)
+                .put("scope", scope)
+                .put("enabled", enabled)
+                .put("projectPath", projectPath)
+        )
+    )
+
+    /** 分类总开关与单项开关都回一份最新快照 */
+    private fun capabilitiesFrom(json: JSONObject) = capabilitiesOf(json)
+
+    suspend fun settings(): RemoteSettings = settingsFrom(get("/api/settings"))
+
+    suspend fun updateSettings(patch: JSONObject): RemoteSettings =
+        settingsFrom(post("/api/settings", patch))
+
+    private fun settingsFrom(json: JSONObject) = RemoteSettings(
+        theme = json.optString("theme"),
+        sendKey = json.optString("sendKey"),
+        showThinking = json.optBoolean("showThinking"),
+        expandTools = json.optBoolean("expandTools"),
+        enableSkills = json.optBoolean("enableSkills"),
+        enablePlugins = json.optBoolean("enablePlugins"),
+        enableMcp = json.optBoolean("enableMcp"),
+        permissions = Permissions.from(json.optJSONObject("permissions"))
+    )
+
+    suspend fun usage(days: Int): Usage {
+        val json = get("/api/usage?days=$days")
+        return Usage(
+            totalTokens = json.optInt("totalTokens"),
+            totalCost = json.optDouble("totalCost", 0.0),
+            last7Days = json.optInt("last7Days"),
+            peak = json.optInt("peak"),
+            points = json.optJSONArray("points").toList { p ->
+                UsagePoint(p.optString("date"), p.optInt("tokens"), p.optDouble("cost", 0.0))
+            }
+        )
+    }
+
+    // —— 目录与项目 ——
+
+    private fun q(path: String) = java.net.URLEncoder.encode(path, "UTF-8")
+
+    suspend fun dirs(path: String): DirListing = dirListingFrom(get("/api/dirs?path=${q(path)}"))
+
+    suspend fun makeDir(path: String, name: String): DirListing =
+        dirListingFrom(post("/api/dir/mkdir", JSONObject().put("path", path).put("name", name)))
+
+    suspend fun createProject(path: String): ProjectInfo =
+        ProjectInfo.from(post("/api/project/create", JSONObject().put("path", path)))
+
+    // —— 文件面 ——
+
+    suspend fun files(path: String): FileList {
+        val json = get("/api/files?path=${q(path)}")
+        return FileList(
+            path = json.optString("path"),
+            parent = json.optString("parent"),
+            root = json.optString("root"),
+            entries = json.optJSONArray("entries").toList { e ->
+                FileEntry(
+                    name = e.optString("name"),
+                    path = e.optString("path"),
+                    dir = e.optBoolean("dir"),
+                    size = e.optLong("size"),
+                    mtime = e.optLong("mtime")
+                )
+            }
+        )
+    }
+
+    suspend fun readFile(path: String): FileContent {
+        val json = get("/api/file?path=${q(path)}")
+        return FileContent(
+            path = json.optString("path"),
+            name = json.optString("name"),
+            size = json.optLong("size"),
+            text = json.optString("text"),
+            binary = json.optBoolean("binary"),
+            truncated = json.optBoolean("truncated")
+        )
+    }
+
+    suspend fun writeFile(path: String, content: String): FileContent {
+        val json = post("/api/file", JSONObject().put("path", path).put("content", content))
+        return FileContent(
+            path = json.optString("path"),
+            name = json.optString("name"),
+            size = json.optLong("size"),
+            text = json.optString("text"),
+            binary = json.optBoolean("binary"),
+            truncated = json.optBoolean("truncated")
+        )
+    }
+
+    suspend fun makeDirectory(path: String) = post("/api/file/mkdir", JSONObject().put("path", path))
+
+    suspend fun renameEntry(path: String, name: String) =
+        post("/api/file/rename", JSONObject().put("path", path).put("name", name))
+
+    suspend fun deleteEntry(path: String) = post("/api/file/delete", JSONObject().put("path", path))
+
+    suspend fun download(path: String): ByteArray = bytes("/api/file/download?path=${q(path)}")
+
+    suspend fun upload(dir: String, name: String, data: ByteArray): FileList =
+        fileListFrom(postRaw("/api/file/upload?dir=${q(dir)}&name=${q(name)}", data))
+
+    // —— SSE：阻塞读流，交给调用方决定重连 ——
+
+    fun events(onEvent: (String, JSONObject) -> Boolean): Boolean {
+        val call = streamClient.newCall(request("GET", "/api/events", null))
+        var source: okio.BufferedSource? = null
+        try {
+            val response = call.execute()
+            if (!response.isSuccessful) {
+                response.close()
+                throw ApiError(response.code, "事件流返回 ${response.code}")
+            }
+            source = response.body?.source() ?: throw ApiError(0, "事件流没有内容")
+            var event = ""
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                if (line.isEmpty()) {
+                    event = ""
+                    continue
+                }
+                if (line.startsWith(":")) {
+                    // 心跳也算「流还活着」，否则 15 秒一条 ping 的空档会被判成静默
+                    if (!onEvent("ping", JSONObject())) {
+                        call.cancel()
+                        return false
+                    }
+                    continue
+                }
+                if (line.startsWith("event:")) {
+                    event = line.substring(6).trim()
+                } else if (line.startsWith("data:")) {
+                    val data = line.substring(5).trim()
+                    if (event.isNotEmpty() && data.isNotEmpty()) {
+                        val json = try {
+                            JSONObject(data)
+                        } catch (_: Exception) {
+                            JSONObject()
+                        }
+                        if (!onEvent(event, json)) {
+                            call.cancel()
+                            return false
+                        }
+                    }
+                }
+            }
+            return false
+        } catch (e: Exception) {
+            if (e is ApiError) throw e
+            throw translate(e)
+        } finally {
+            try {
+                source?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    companion object {
+        fun encodeImage(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+}
+
+data class ServerState(val device: DeviceInfo, val panes: List<PaneInfo>, val permissions: Permissions)
+
+// —— JSON → 模型的小解析器（多处复用：读接口与写接口的回执结构一样） ——
+
+private fun fileListFrom(json: JSONObject) = FileList(
+    path = json.optString("path"),
+    parent = json.optString("parent"),
+    root = json.optString("root"),
+    entries = json.optJSONArray("entries").toList { e ->
+        FileEntry(
+            name = e.optString("name"),
+            path = e.optString("path"),
+            dir = e.optBoolean("dir"),
+            size = e.optLong("size"),
+            mtime = e.optLong("mtime")
+        )
+    }
+)
+
+private fun dirListingFrom(json: JSONObject) = DirListing(
+    path = json.optString("path"),
+    parent = json.optString("parent"),
+    entries = json.optJSONArray("entries").toList { d ->
+        DirEntry(d.optString("name"), d.optString("path"), d.optString("hint"))
+    }
+)
+
+private fun capabilitiesOf(json: JSONObject): Capabilities {
+    val categories = json.optJSONObject("categories") ?: JSONObject()
+    return Capabilities(
+        skillsOn = categories.optBoolean("skills"),
+        pluginsOn = categories.optBoolean("plugins"),
+        mcpOn = categories.optBoolean("mcp"),
+        items = json.optJSONArray("items").toList { item ->
+            CapItem(
+                kind = item.optString("kind"),
+                id = item.optString("id"),
+                name = item.optString("name"),
+                detail = item.optString("detail"),
+                enabled = item.optBoolean("enabled"),
+                scope = item.optString("scope")
+            )
+        },
+        projectPath = json.optString("projectPath")
+    )
+}

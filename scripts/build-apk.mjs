@@ -2,23 +2,25 @@
 /**
  * 打包 Android 手机端（Pi Remote）。
  *
- * 不用 Gradle：直接 aapt2 → javac → d8 → zipalign → apksigner，
- * 只依赖 JDK 与 Android SDK 的 build-tools / platform。
+ * 3.0.0 起手机端换成 Gradle + Kotlin + Compose，构建交给 Gradle 做，
+ * 本脚本只负责：找工具链 → 跑 assembleRelease → 落盘到 dist-android/ 与 resources/ → 核对版本。
  *
- *   npm run android            # 构建并输出 dist-android/ + resources/pi-studio-remote.apk
+ *   npm run android            # 构建并同步 resources/pi-studio-remote.apk
  *   npm run android -- --open  # 构建后打开输出目录
+ *   npm run android -- --debug # 出 debug 包（装模拟器用，签名与 release 同一把密钥）
+ *
+ * 版本号唯一来源是 `android/gradle.properties` 的 pi.versionCode / pi.versionName，
+ * 这里不再各存一份常量 —— 老脚本四处同步（Manifest + 脚本 + Api.java + apk.json）漏一处就出错。
  */
 import { spawnSync } from 'node:child_process'
 import {
   copyFileSync,
   existsSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
-  rmdirSync,
   statSync,
-  unlinkSync,
-  writeFileSync
+  writeFileSync,
+  mkdirSync
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -26,23 +28,9 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const ANDROID = join(ROOT, 'android')
-const BUILD = join(ANDROID, 'build')
 const OUT_DIR = join(ROOT, 'dist-android')
-const LIBS = join(ANDROID, 'libs')
 const KEYSTORE = join(ANDROID, 'keystore', 'pi-remote.jks')
-const KEYSTORE_PASS = 'pistudio'
-const KEY_ALIAS = 'pi-remote'
 const PACKAGE = 'dev.pistudio.remote'
-const VERSION_CODE = '14'
-const VERSION_NAME = '2.1.2'
-const MIN_SDK = '24'
-const TARGET_SDK = '34'
-const ZXING = { name: 'zxing-core-3.5.3.jar', path: 'com/google/zxing/core/3.5.3/core-3.5.3.jar' }
-
-const M2 = [
-  'https://maven.aliyun.com/repository/public/',
-  'https://repo1.maven.org/maven2/'
-]
 
 function log(message) {
   process.stdout.write(message + '\n')
@@ -61,135 +49,101 @@ function isFile(path) {
   }
 }
 
-function walk(dir, pattern, out = []) {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name)
-    if (statSync(full).isDirectory()) walk(full, pattern, out)
-    else if (pattern.test(name)) out.push(full)
+/** 从 gradle.properties 读版本号；读不到就直接失败，宁可不打包也别发错版本 */
+function readVersion() {
+  let text = ''
+  try {
+    text = readFileSync(join(ANDROID, 'gradle.properties'), 'utf8')
+  } catch {
+    fail('没有找到 android/gradle.properties')
   }
-  return out
+  const code = /^\s*pi\.versionCode\s*=\s*(\d+)\s*$/mu.exec(text)?.[1]
+  const name = /^\s*pi\.versionName\s*=\s*([0-9][0-9A-Za-z.\-]*)\s*$/mu.exec(text)?.[1]
+  if (!code || !name) fail('android/gradle.properties 里缺少 pi.versionCode / pi.versionName')
+  return { code, name }
 }
 
-function versionParts(name) {
-  return name.split(/[.\-]/u).map((part) => Number.parseInt(part, 10) || 0)
-}
-
-function compareVersion(a, b) {
-  const left = versionParts(a)
-  const right = versionParts(b)
-  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
-    const diff = (left[i] ?? 0) - (right[i] ?? 0)
-    if (diff !== 0) return diff
+/**
+ * 找 JDK。AGP 8 要 JDK 17+，本机装在 D:/java。
+ * JAVA_HOME 指向 8/11 时也别硬失败：继续往下找能用的。
+ */
+function findJavaHome() {
+  const candidates = [
+    process.env.JAVA_HOME,
+    'D:\\java',
+    join(homedir(), '.jdks'),
+    process.env.PROGRAMFILES ? join(process.env.PROGRAMFILES, 'Java') : '',
+    process.env.PROGRAMFILES ? join(process.env.PROGRAMFILES, 'Eclipse Adoptium') : ''
+  ].filter(Boolean)
+  for (const home of candidates) {
+    if (isFile(join(home, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'))) return home
   }
-  return 0
+  return process.env.JAVA_HOME || ''
 }
 
-function findSdk() {
+/** Gradle：优先项目里的 wrapper，其次显式环境变量，最后本机已装路径 / PATH */
+function findGradle() {
+  const wrapper = join(ANDROID, process.platform === 'win32' ? 'gradlew.bat' : 'gradlew')
+  if (isFile(wrapper)) return wrapper
+  const explicit = process.env.PI_GRADLE
+  if (explicit && isFile(explicit)) return explicit
+  const local = ['D:\\gradle\\gradle-8.9\\bin\\gradle.bat', '/opt/gradle/gradle-8.9/bin/gradle']
+  for (const path of local) {
+    if (isFile(path)) return path
+  }
+  return process.platform === 'win32' ? 'gradle.bat' : 'gradle'
+}
+
+/** Android SDK：写进 local.properties，缺了 AGP 会直接报「SDK location not found」 */
+function ensureSdkProperty() {
+  const file = join(ANDROID, 'local.properties')
   const candidates = [
     process.env.ANDROID_HOME,
     process.env.ANDROID_SDK_ROOT,
-    // 本机把 SDK 放在 D 盘（C 盘只留系统），环境变量没生效时也能直接命中
     'D:\\Android\\Sdk',
     process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Android', 'Sdk') : '',
-    join(homedir(), 'Android', 'Sdk'),
-    join(homedir(), 'Library', 'Android', 'sdk')
+    join(homedir(), 'Android', 'Sdk')
   ].filter(Boolean)
-  for (const root of candidates) {
-    if (isFile(join(root, 'platforms', 'android-34', 'android.jar'))) return root
+  let existing = ''
+  try {
+    existing = readFileSync(file, 'utf8')
+  } catch {
+    /* 第一次构建没有这个文件，正常 */
   }
-  // 没有 34 就退一步用最高的平台
-  for (const root of candidates) {
-    const dir = join(root, 'platforms')
-    if (!existsSync(dir)) continue
-    if (readdirSync(dir).some((name) => isFile(join(dir, name, 'android.jar')))) return root
+  const current = /^\s*sdk\.dir\s*=\s*(.+)$/mu.exec(existing)?.[1]?.trim()
+  if (current && existsSync(current)) return
+  const sdk = candidates.find((root) => existsSync(join(root, 'platforms')))
+  if (!sdk) {
+    fail(
+      '没有找到 Android SDK。\n' +
+        '  装好后设置 ANDROID_HOME，或手动写 android/local.properties（注意用正斜杠：sdk.dir=D:/Android/Sdk）'
+    )
   }
-  return ''
+  // 反斜杠路径会被 properties 当转义符吃掉，报「文件名、目录名或卷标语法不正确」
+  const other = existing
+    .split(/\r?\n/u)
+    .filter((line) => line.trim() && !/^\s*sdk\.dir\s*=/u.test(line))
+  writeFileSync(file, [...other, `sdk.dir=${sdk.replace(/\\/gu, '/')}`].join('\n') + '\n')
+  log(`· sdk.dir=${sdk.replace(/\\/gu, '/')}`)
 }
 
-function pickPlatform(sdk) {
-  const dir = join(sdk, 'platforms')
-  const names = readdirSync(dir).filter((name) => isFile(join(dir, name, 'android.jar')))
-  const wanted = names.filter((name) => name === `android-${TARGET_SDK}`)
-  const pool = wanted.length ? wanted : names
-  if (!pool.length) fail(`没有在 ${dir} 找到 android.jar，请安装 Android SDK Platform`)
-  pool.sort((a, b) => compareVersion(b.replace('android-', ''), a.replace('android-', '')))
-  return { name: pool[0], jar: join(dir, pool[0], 'android.jar') }
-}
-
-function pickBuildTools(sdk) {
-  const dir = join(sdk, 'build-tools')
-  if (!existsSync(dir)) fail(`没有在 ${dir} 找到 build-tools`)
-  const names = readdirSync(dir).filter((name) => existsSync(join(dir, name, 'aapt2.exe')) || existsSync(join(dir, name, 'aapt2')))
-  if (!names.length) fail(`build-tools 目录里没有 aapt2：${dir}`)
-  names.sort((a, b) => compareVersion(b, a))
-  return join(dir, names[0])
-}
-
-function javaTool(name) {
-  const exe = process.platform === 'win32' ? `${name}.exe` : name
-  if (process.env.JAVA_HOME) {
-    const path = join(process.env.JAVA_HOME, 'bin', exe)
-    if (isFile(path)) return path
-  }
-  return name
-}
-
-function quoteWin(value) {
-  return `"${value}"`
-}
-
-function run(command, args, options = {}) {
+function run(command, args, env) {
   const isScript = /\.(bat|cmd)$/iu.test(command)
-  const result = isScript && process.platform === 'win32'
-    ? spawnSync(
-        process.env.ComSpec || 'cmd.exe',
-        ['/d', '/s', '/c', `"${[quoteWin(command), ...args.map((arg) => (/\s/u.test(arg) ? quoteWin(arg) : arg))].join(' ')}"`],
-        { windowsVerbatimArguments: true, encoding: 'utf8', windowsHide: true, cwd: options.cwd ?? ROOT }
-      )
-    : spawnSync(command, args, { encoding: 'utf8', windowsHide: true, cwd: options.cwd ?? ROOT })
+  const result =
+    isScript && process.platform === 'win32'
+      ? spawnSync(
+          process.env.ComSpec || 'cmd.exe',
+          ['/d', '/s', '/c', `"${[command, ...args].join(' ')}"`],
+          { windowsVerbatimArguments: true, encoding: 'utf8', windowsHide: true, cwd: ANDROID, env }
+        )
+      : spawnSync(command, args, { encoding: 'utf8', windowsHide: true, cwd: ANDROID, env })
 
   if (result.error) fail(`${command} 运行失败：${result.error.message}`)
+  const out = `${result.stdout ?? ''}${result.stderr ?? ''}`
   if (result.status !== 0) {
-    fail(`${command} 退出码 ${result.status}\n${result.stdout ?? ''}\n${result.stderr ?? ''}`)
+    fail(`${command} 退出码 ${result.status}\n${out.slice(-6000)}`)
   }
-  return result
-}
-
-async function ensureZxing() {
-  mkdirSync(LIBS, { recursive: true })
-  const target = join(LIBS, ZXING.name)
-  if (isFile(target)) return target
-  log(`· 下载 ${ZXING.name}`)
-  for (const repo of M2) {
-    try {
-      const response = await fetch(repo + ZXING.path)
-      if (!response.ok) continue
-      const buffer = Buffer.from(await response.arrayBuffer())
-      if (buffer.length < 100_000) continue
-      writeFileSync(target, buffer)
-      return target
-    } catch {
-      // 换下一个源
-    }
-  }
-  fail(`下载 ${ZXING.name} 失败，请手动放到 ${target}`)
-}
-
-function ensureKeystore() {
-  if (isFile(KEYSTORE)) return
-  mkdirSync(dirname(KEYSTORE), { recursive: true })
-  log('· 生成签名密钥 android/keystore/pi-remote.jks（自签名，仅用于侧载）')
-  run(javaTool('keytool'), [
-    '-genkeypair',
-    '-keystore', KEYSTORE,
-    '-alias', KEY_ALIAS,
-    '-keyalg', 'RSA',
-    '-keysize', '2048',
-    '-validity', '10950',
-    '-storepass', KEYSTORE_PASS,
-    '-keypass', KEYSTORE_PASS,
-    '-dname', 'CN=Pi Remote, OU=Pi Studio, O=Pi Studio, C=CN'
-  ])
+  return out
 }
 
 function humanSize(bytes) {
@@ -197,156 +151,69 @@ function humanSize(bytes) {
   return Math.round(bytes / 1024) + ' KB'
 }
 
-/**
- * 逐项清空构建目录。
- *
- * 直接 rmSync(BUILD, { recursive: true }) 在带批量删除守卫的环境里会被拦下
- * （一次调用算上百个文件就要求二次确认），逐文件删除既能清干净也不会触发。
- */
-function clearDir(dir) {
-  if (!existsSync(dir)) return
-  let entries
-  try {
-    entries = readdirSync(dir, { withFileTypes: true })
-  } catch {
-    return
-  }
-  for (const entry of entries) {
-    const target = join(dir, entry.name)
-    if (entry.isDirectory()) {
-      clearDir(target)
-      try {
-        rmdirSync(target)
-      } catch {
-        /* 目录非空或有句柄，留着不影响构建 */
-      }
-    } else {
-      try {
-        unlinkSync(target)
-      } catch {
-        /* 同上 */
-      }
-    }
+/** 用 build-tools 的 aapt2 复核 apk 里的版本号；找不到工具就跳过（不是致命错误） */
+function verifyApk(apk, version) {
+  const sdk = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, 'D:\\Android\\Sdk']
+    .filter(Boolean)
+    .find((root) => existsSync(join(root, 'build-tools')))
+  if (!sdk) return
+  const dir = join(sdk, 'build-tools')
+  const aapt2 = readdirSync(dir)
+    .map((name) => join(dir, name, process.platform === 'win32' ? 'aapt2.exe' : 'aapt2'))
+    .filter((path) => isFile(path))
+    .sort()
+    .pop()
+  if (!aapt2) return
+  const out = run(aapt2, ['dump', 'badging', apk], process.env)
+  const line = out.split(/\r?\n/u).find((item) => item.startsWith('package:')) ?? ''
+  const code = /versionCode='(\d+)'/u.exec(line)?.[1]
+  const name = /versionName='([^']+)'/u.exec(line)?.[1]
+  log(`  ${line}`)
+  if (code !== version.code || name !== version.name) {
+    fail(`apk 里的版本是 ${name}(${code})，与 gradle.properties 的 ${version.name}(${version.code}) 不一致`)
   }
 }
 
 async function main() {
-  const sdk = findSdk()
-  if (!sdk) {
-    fail(
-      '没有找到 Android SDK。\n' +
-        '  请安装 Android SDK（build-tools 34 + platform 34），或设置环境变量 ANDROID_HOME。\n' +
-        '  最小安装：https://developer.android.com/studio#command-tools'
-    )
-  }
-  const platform = pickPlatform(sdk)
-  const buildTools = pickBuildTools(sdk)
-  // build-tools 里 apksigner 只有 .bat，aapt2/zipalign 是 .exe
-  const tool = (name) => {
-    for (const suffix of process.platform === 'win32' ? ['.exe', '.bat', ''] : ['', '.sh']) {
-      const path = join(buildTools, name + suffix)
-      if (isFile(path)) return path
-    }
-    return join(buildTools, name)
-  }
-  const exe = tool
+  const version = readVersion()
+  const variant = process.argv.includes('--debug') ? 'debug' : 'release'
+  const task = variant === 'debug' ? ':app:assembleDebug' : ':app:assembleRelease'
 
-  log(`· SDK ${sdk}`)
-  log(`· platform ${platform.name} / build-tools ${buildTools.split(/[\\/]/u).pop()}`)
+  ensureSdkProperty()
+  if (!isFile(KEYSTORE)) fail(`缺少签名密钥 ${KEYSTORE}（用 keytool 生成，别名 pi-remote）`)
 
-  const zxing = await ensureZxing()
-  ensureKeystore()
+  const javaHome = findJavaHome()
+  const gradle = findGradle()
+  const env = { ...process.env }
+  if (javaHome) env.JAVA_HOME = javaHome
+  // 缓存放 D 盘：C 盘只剩几 GB，Compose 依赖一拉就是几个 G
+  if (!env.GRADLE_USER_HOME && existsSync('D:\\gradle-home')) env.GRADLE_USER_HOME = 'D:\\gradle-home'
 
-  clearDir(BUILD)
-  mkdirSync(join(BUILD, 'classes'), { recursive: true })
-  mkdirSync(join(BUILD, 'gen'), { recursive: true })
-  mkdirSync(join(BUILD, 'dex'), { recursive: true })
+  log(`· 版本 ${version.name} (${version.code}) · ${variant}`)
+  log(`· JAVA_HOME ${javaHome || '(继承)'}`)
+  log(`· GRADLE_USER_HOME ${env.GRADLE_USER_HOME || '(默认)'}`)
+  log(`· 运行 ${task}`)
+  const output = run(gradle, [task, '--console=plain', '--stacktrace'], env)
+  const failure = /^FAILURE$/m.exec(output)
+  if (failure) fail('Gradle 构建失败\n' + output.slice(-4000))
+
+  const apk = join(ANDROID, 'app', 'build', 'outputs', 'apk', variant, `${variant === 'debug' ? 'app-debug' : 'app-release'}.apk`)
+  if (!isFile(apk)) fail(`构建没有产出 ${apk}`)
+
   mkdirSync(OUT_DIR, { recursive: true })
+  const fileName = `pi-remote-${version.name}.apk`
+  const target = join(OUT_DIR, fileName)
+  copyFileSync(apk, target)
+  copyFileSync(apk, join(ROOT, 'resources', 'pi-studio-remote.apk'))
 
-  log('· 编译资源')
-  run(exe('aapt2'), ['compile', '--dir', join(ANDROID, 'res'), '-o', join(BUILD, 'res.zip')])
-
-  log('· 链接资源与清单')
-  run(exe('aapt2'), [
-    'link',
-    '-o', join(BUILD, 'base.apk'),
-    '-I', platform.jar,
-    '--manifest', join(ANDROID, 'AndroidManifest.xml'),
-    '-R', join(BUILD, 'res.zip'),
-    '--java', join(BUILD, 'gen'),
-    '--min-sdk-version', MIN_SDK,
-    '--target-sdk-version', TARGET_SDK,
-    '--version-code', VERSION_CODE,
-    '--version-name', VERSION_NAME,
-    '--auto-add-overlay'
-  ])
-
-  log('· 编译 Java')
-  const sources = [...walk(join(ANDROID, 'java'), /\.java$/u), ...walk(join(BUILD, 'gen'), /\.java$/u)]
-  run(javaTool('javac'), [
-    '-nowarn',
-    '-encoding', 'UTF-8',
-    '-source', '11',
-    '-target', '11',
-    '-classpath', [platform.jar, zxing].join(process.platform === 'win32' ? ';' : ':'),
-    '-d', join(BUILD, 'classes'),
-    ...sources
-  ])
-
-  log('· 转成 dex')
-  run(javaTool('jar'), ['cf', join(BUILD, 'classes.jar'), '-C', join(BUILD, 'classes'), '.'])
-  run(exe('d8'), [
-    '--min-api', MIN_SDK,
-    '--lib', platform.jar,
-    '--output', join(BUILD, 'dex'),
-    join(BUILD, 'classes.jar'),
-    zxing
-  ])
-
-  // aapt2 只会产出资源 APK，dex 需要自己塞进去；用 Python 的 zipfile 追加，
-  // 避免依赖 Windows 上不一定存在的 zip 命令。
-  log('· 合并 classes.dex')
-  const mergeScript = join(BUILD, 'merge.py')
-  writeFileSync(
-    mergeScript,
-    [
-      'import shutil, sys, zipfile',
-      'shutil.copyfile(sys.argv[1], sys.argv[2])',
-      'with zipfile.ZipFile(sys.argv[2], "a", zipfile.ZIP_DEFLATED) as apk:',
-      '    apk.write(sys.argv[3], "classes.dex")'
-    ].join('\n')
-  )
-  run('python', [mergeScript, join(BUILD, 'base.apk'), join(BUILD, 'unsigned.apk'), join(BUILD, 'dex', 'classes.dex')])
-
-  log('· 对齐与签名')
-  run(exe('zipalign'), ['-f', '-p', '4', join(BUILD, 'unsigned.apk'), join(BUILD, 'aligned.apk')])
-  const fileName = `pi-remote-${VERSION_NAME}.apk`
-  const apkOut = join(OUT_DIR, fileName)
-  run(exe('apksigner'), [
-    'sign',
-    '--ks', KEYSTORE,
-    '--ks-pass', `pass:${KEYSTORE_PASS}`,
-    '--key-pass', `pass:${KEYSTORE_PASS}`,
-    '--ks-key-alias', KEY_ALIAS,
-    // minSdk 24 起 v2/v3 就够用，v1 只会在老设备上有意义
-    '--v1-signing-enabled', 'false',
-    '--v2-signing-enabled', 'true',
-    '--v3-signing-enabled', 'true',
-    '--v4-signing-enabled', 'false',
-    '--out', apkOut,
-    join(BUILD, 'aligned.apk')
-  ])
-  run(exe('apksigner'), ['verify', '--print-certs', apkOut])
-
-  copyFileSync(apkOut, join(ROOT, 'resources', 'pi-studio-remote.apk'))
-  // 手机端「检查更新」要靠这份元数据：服务端没有 aapt，不解析 apk，只读这里
+  // 手机端「检查更新」靠这份元数据：服务端没有 aapt，不解析 apk，只读这里
   writeFileSync(
     join(ROOT, 'resources', 'pi-studio-remote.apk.json'),
     JSON.stringify(
       {
-        versionName: VERSION_NAME,
-        versionCode: Number(VERSION_CODE),
-        size: statSync(apkOut).size,
+        versionName: version.name,
+        versionCode: Number(version.code),
+        size: statSync(target).size,
         builtAt: Date.now()
       },
       null,
@@ -354,29 +221,14 @@ async function main() {
     ) + '\n'
   )
 
-  const size = statSync(apkOut).size
-  log(`\n✓ ${apkOut}  (${humanSize(size)})`)
-  log(`  已同步到 resources/pi-studio-remote.apk，手机浏览器可直接下载安装`)
-
-  // 打印一下包信息，方便核对
-  const badging = run(exe('aapt2'), ['dump', 'badging', apkOut])
-  const line = (badging.stdout ?? '').split(/\r?\n/u).find((item) => item.startsWith('package:'))
-  if (line) log(`  ${line}`)
-  // aapt2 的 --version-code/--version-name 只在清单里没写时才生效，清单写了以清单为准，
-  // 所以这里必须核对一遍：版本号对不上，用户根本分不清手机上装的是哪一版
-  const shownCode = /versionCode='(\d+)'/u.exec(line ?? '')?.[1]
-  const shownName = /versionName='([^']+)'/u.exec(line ?? '')?.[1]
-  if (shownCode !== VERSION_CODE || shownName !== VERSION_NAME) {
-    fail(
-      `版本号不一致：清单里是 ${shownName}(${shownCode})，脚本里是 ${VERSION_NAME}(${VERSION_CODE})。` +
-        '请同步 android/AndroidManifest.xml 与 scripts/build-apk.mjs 的常量。'
-    )
-  }
+  log(`\n✓ ${target}  (${humanSize(statSync(target).size)})`)
+  log('  已同步到 resources/pi-studio-remote.apk，手机浏览器可直接下载安装')
+  if (variant === 'release') verifyApk(target, version)
 
   if (process.argv.includes('--open')) {
-    if (process.platform === 'win32') run('explorer.exe', [OUT_DIR])
-    else if (process.platform === 'darwin') run('open', [OUT_DIR])
-    else run('xdg-open', [OUT_DIR])
+    if (process.platform === 'win32') run('explorer.exe', [target], process.env)
+    else if (process.platform === 'darwin') run('open', [target], process.env)
+    else run('xdg-open', [target], process.env)
   }
 }
 

@@ -1,0 +1,327 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
+package dev.pistudio.remote.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.pistudio.remote.app.AppLocals
+import dev.pistudio.remote.app.DeleteTarget
+import dev.pistudio.remote.app.RenameTarget
+import dev.pistudio.remote.net.PaneInfo
+import dev.pistudio.remote.net.ProjectInfo
+import dev.pistudio.remote.net.SessionInfo
+
+/**
+ * 对话页（第一个 tab）：电脑上打开着的对话 + 按项目分组的历史会话。
+ * 长按任意一条出动作面板：改名 / 在电脑上关窗 / 删除记录。
+ */
+@Composable
+fun ChatsScreen() {
+    val store = AppLocals.store
+    var query by remember { mutableStateOf("") }
+    // 默认只展开最近使用的那个项目；其余点开再看
+    var expanded by remember { mutableStateOf(listOf<String>()) }
+    var groupInit by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf<Pair<String, List<SheetItem>>?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (store.panes.isEmpty()) store.refreshState(silent = true)
+        if (store.library.sessions.isEmpty()) store.refreshLibrary()
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        PiTopBar(
+            title = "对话",
+            subtitle = if (store.offline) "连不上电脑，显示的是上次的内容" else AppLocals.prefs.deviceLabel,
+            actions = {
+                RefreshButton {
+                    store.refreshState()
+                    store.refreshLibrary()
+                }
+                AddButton { store.newChatPicker = true }
+            }
+        )
+
+        val sessions = remember(store.library, query) {
+            val needle = query.trim().lowercase()
+            store.library.sessions.filter {
+                needle.isEmpty() ||
+                    it.title.lowercase().contains(needle) ||
+                    it.preview.lowercase().contains(needle) ||
+                    basename(it.cwd).lowercase().contains(needle)
+            }
+        }
+        val groups = remember(sessions) { sessions.groupBy { it.cwd } }
+        val openPanes = store.panes
+
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = Pi.PagePad),
+            verticalArrangement = Arrangement.spacedBy(Pi.Gap)
+        ) {
+            item {
+                SearchField(query, { query = it }, "搜索会话、项目")
+            }
+
+            if (openPanes.isNotEmpty()) {
+                item { SectionLabel("打开的对话 · ${openPanes.size}") }
+                item {
+                    Panel {
+                        openPanes.forEachIndexed { index, pane ->
+                            PaneRow(
+                                pane = pane,
+                                onClick = { store.enterChat(pane.id) },
+                                onLong = { sheet = paneMenu(store, pane) }
+                            )
+                            if (index < openPanes.lastIndex) RowDivider()
+                        }
+                    }
+                }
+            }
+
+            if (store.libraryLoading && sessions.isEmpty()) {
+                item { LoadingBlock() }
+            }
+
+            if (sessions.isEmpty() && !store.libraryLoading) {
+                item {
+                    EmptyState(
+                        icon = Icons.Filled.ChatBubbleOutline,
+                        title = if (query.isEmpty()) "还没有会话" else "没有匹配的会话",
+                        hint = if (query.isEmpty()) "点右上角 + 在电脑上开一个新对话，或绑定一个磁盘文件夹当项目。" else "",
+                        action = if (query.isEmpty()) "新建对话" else "",
+                        onAction = { store.newChatPicker = true }
+                    )
+                }
+            }
+
+            if (!groupInit && groups.isNotEmpty()) {
+                groupInit = true
+                expanded = listOf(groups.keys.first())
+            }
+
+            groups.forEach { (cwd, items) ->
+                val key = cwd
+                val opened = expanded.contains(key) || query.isNotEmpty()
+                item(key = "group-$key") {
+                    GroupHeader(
+                        name = projectName(store.library.projects, cwd),
+                        count = items.size,
+                        expanded = opened,
+                        onToggle = {
+                            expanded = if (opened) expanded - key else expanded + key
+                        }
+                    )
+                }
+                if (opened) {
+                    item(key = "rows-$key") {
+                        Panel {
+                            items.forEachIndexed { index, session ->
+                                SessionRow(
+                                    session = session,
+                                    onClick = {
+                                        store.openSession(session.file, session.cwd, session.title)
+                                    },
+                                    onLong = {
+                                        sheet = sessionMenu(store, session, openPanes)
+                                    }
+                                )
+                                if (index < items.lastIndex) RowDivider()
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+
+    sheet?.let { (title, items) ->
+        ActionSheet(title, items) { sheet = null }
+    }
+}
+
+@Composable
+private fun PaneRow(pane: PaneInfo, onClick: () -> Unit, onLong: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLong)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        StatusDot(
+            when {
+                pane.streaming -> Pi.Accent
+                pane.status == "error" -> Pi.Danger
+                else -> Pi.Ok
+            }
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                pane.title,
+                style = Pi.Body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val detail = listOf(
+                pane.projectName,
+                if (pane.streaming) "生成中" else "",
+                relTime(pane.updatedAt)
+            ).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (detail.isNotEmpty()) {
+                Text(detail, style = Pi.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionRow(session: SessionInfo, onClick: () -> Unit, onLong: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLong)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(session.title, style = Pi.Body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val detail = listOf(
+                if (session.messageCount > 0) "${session.messageCount} 条" else "",
+                relTime(session.updatedAt)
+            ).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (detail.isNotEmpty()) {
+                Text(detail, style = Pi.Caption)
+            }
+            if (session.preview.isNotEmpty()) {
+                Text(
+                    session.preview,
+                    style = Pi.Small,
+                    color = Pi.Text3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupHeader(name: String, count: Int, expanded: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(Pi.FieldShape)
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            if (expanded) Icons.Filled.FolderOpen else Icons.Filled.Folder,
+            null,
+            tint = Pi.Text3,
+            modifier = Modifier.size(17.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(name, style = Pi.Small.copy(color = Pi.Text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(6.dp))
+        Text("$count", style = Pi.Caption)
+    }
+}
+
+private fun projectName(projects: List<ProjectInfo>, cwd: String): String {
+    val key = cwd.trimEnd('/', '\\').lowercase()
+    projects.firstOrNull { it.path.trimEnd('/', '\\').lowercase() == key }?.let { return it.name }
+    return basename(cwd)
+}
+
+private fun paneMenu(
+    store: dev.pistudio.remote.app.Store,
+    pane: PaneInfo
+): Pair<String, List<SheetItem>> {
+    val items = ArrayList<SheetItem>()
+    items += SheetItem("打开") { store.enterChat(pane.id) }
+    if (pane.sessionFile.isNotEmpty()) {
+        items += SheetItem("重命名") {
+            store.renameTarget = RenameTarget(pane.sessionFile, pane.title, pane.id)
+        }
+    }
+    items += SheetItem("在电脑上关闭这个窗口") { store.closePane(pane.id) }
+    if (pane.sessionFile.isNotEmpty()) {
+        items += SheetItem(
+            "删除会话记录",
+            danger = true,
+            hint = "先关窗再进回收站"
+        ) { store.deleteTarget = DeleteTarget(pane.sessionFile, pane.title, pane.id) }
+    }
+    return pane.title to items
+}
+
+private fun sessionMenu(
+    store: dev.pistudio.remote.app.Store,
+    session: SessionInfo,
+    openPanes: List<PaneInfo>
+): Pair<String, List<SheetItem>> {
+    val pane = openPanes.firstOrNull { it.sessionFile == session.file }
+    return session.title to listOf(
+        SheetItem("打开") { store.openSession(session.file, session.cwd, session.title) },
+        SheetItem("重命名") { store.renameTarget = RenameTarget(session.file, session.title, pane?.id) },
+        SheetItem(
+            "删除会话记录",
+            danger = true,
+            hint = if (pane != null) "会先关掉窗口" else ""
+        ) { store.deleteTarget = DeleteTarget(session.file, session.title, pane?.id) }
+    )
+}
+
+@Composable
+fun NewChatSheet(
+    projects: List<ProjectInfo>,
+    onProject: (String) -> Unit,
+    onBindFolder: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ActionSheet(
+        title = "新建对话",
+        items = projects.map { project ->
+            SheetItem(project.name, hint = shortPath(project.path)) { onProject(project.id) }
+        } + SheetItem("绑定磁盘文件夹…", hint = "新建项目") { onBindFolder() }
+    ) { onDismiss() }
+}
+

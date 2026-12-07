@@ -1,0 +1,122 @@
+package dev.pistudio.remote.net
+
+import android.content.Context
+import android.provider.Settings
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * 本机持久化：配对信息、Cookie、证书指纹、输入草稿。
+ * 只存设备标识与服务端 cookie，不存任何账号密码。
+ */
+class Prefs(context: Context) {
+
+    private val ctx = context.applicationContext
+    private val sp = ctx.getSharedPreferences("pi-remote", Context.MODE_PRIVATE)
+
+    /** 稳定设备标识：同一台手机重新配对会复用电脑上的那条设备记录 */
+    val clientId: String
+        get() {
+            var v = sp.getString("clientId", "")
+            if (v.isNullOrBlank()) {
+                v = UUID.randomUUID().toString().replace("-", "").take(32)
+                sp.edit().putString("clientId", v).apply()
+            }
+            return v
+        }
+
+    /**
+     * 手机名：机型 + 系统版本。**必须 ASCII** —— 它要进 `x-device-name` 请求头，
+     * OkHttp 对 header 里的非 ASCII 字符直接抛异常（中文机型名、`·` 都会踩）。
+     * 真正的展示名由电脑端按 UA 生成（Android SM-S9180 · Chrome），这里只当补充线索。
+     */
+    val deviceName: String
+        get() {
+            val model = Settings.System.getString(ctx.contentResolver, "device_name")
+            val base = if (model.isNullOrBlank()) {
+                android.os.Build.MODEL?.trim().orEmpty().ifBlank { "Android" }
+            } else {
+                model
+            }
+            val raw = "$base Android ${android.os.Build.VERSION.RELEASE}"
+            return raw.filter { it.code in 32..126 }.replace(Regex("[ \t]+"), " ").trim().take(40)
+        }
+
+    var baseUrl: String
+        get() = sp.getString("baseUrl", "") ?: ""
+        set(v) = sp.edit().putString("baseUrl", v.trimEnd('/')).apply()
+
+    var paired: Boolean
+        get() = sp.getBoolean("paired", false)
+        set(v) = sp.edit().putBoolean("paired", v).apply()
+
+    var deviceId: String
+        get() = sp.getString("deviceId", "") ?: ""
+        set(v) = sp.edit().putString("deviceId", v).apply()
+
+    var deviceLabel: String
+        get() = sp.getString("deviceLabel", "") ?: ""
+        set(v) = sp.edit().putString("deviceLabel", v).apply()
+
+    /** 上次停留在哪个对话，重开 App 直接回到那里 */
+    var lastPaneId: String
+        get() = sp.getString("lastPaneId", "") ?: ""
+        set(v) = sp.edit().putString("lastPaneId", v).apply()
+
+    // —— Cookie：服务端只发 HttpOnly cookie，OkHttp 交给我们存 ——
+
+    fun cookies(host: String): String = sp.getString("ck:$host", "") ?: ""
+
+    fun saveCookies(host: String, value: String) {
+        if (value.isBlank()) sp.edit().remove("ck:$host").apply()
+        else sp.edit().putString("ck:$host", value).apply()
+    }
+
+    // —— 证书指纹：自签隧道确认一次就记住，之后同主机只认这一张 ——
+
+    fun pin(hostPort: String): String = sp.getString("pin:$hostPort", "") ?: ""
+
+    fun setPin(hostPort: String, fingerprint: String) {
+        sp.edit().putString("pin:$hostPort", fingerprint).apply()
+    }
+
+    fun clearPin(hostPort: String) {
+        sp.edit().remove("pin:$hostPort").apply()
+    }
+
+    // —— 输入草稿：切走再回来不丢字 ——
+
+    fun draft(paneId: String): String = sp.getString("draft:$paneId", "") ?: ""
+
+    fun setDraft(paneId: String, text: String) {
+        val e = sp.edit()
+        if (text.isEmpty()) e.remove("draft:$paneId") else e.putString("draft:$paneId", text)
+        e.apply()
+    }
+
+    /** 退出配对：清掉凭据，保留草稿、证书指纹与 clientId */
+    fun forget() {
+        val keep = sp.all.filterKeys { it.startsWith("pin:") || it.startsWith("draft:") || it == "clientId" }
+        val e = sp.edit().clear()
+        for ((k, v) in keep) if (v is String) e.putString(k, v)
+        e.apply()
+    }
+
+    companion object {
+        /** 本机/局域网地址：状态栏要显示「局域网直连」，也决定要不要提示改用 http */
+        fun isLocalUrl(url: String): Boolean {
+            val host = url.substringAfter("://").substringBefore("/").substringBefore(":")
+            return host == "127.0.0.1" || host == "localhost" || host == "10.0.2.2" ||
+                host.startsWith("192.168.") || host.startsWith("10.") || host.endsWith(".local")
+        }
+    }
+}
+
+fun fmtSize(bytes: Long): String {
+    if (bytes <= 0) return "0 B"
+    val k = 1024.0
+    if (bytes < k) return "$bytes B"
+    if (bytes < k * k) return String.format(Locale.US, "%.1f KB", bytes / k)
+    if (bytes < k * k * k) return String.format(Locale.US, "%.1f MB", bytes / k / k)
+    return String.format(Locale.US, "%.2f GB", bytes / k / k / k)
+}

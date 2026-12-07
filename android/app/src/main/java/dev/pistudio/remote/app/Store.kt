@@ -1,0 +1,869 @@
+package dev.pistudio.remote.app
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.pistudio.remote.net.Api
+import dev.pistudio.remote.net.ApiError
+import dev.pistudio.remote.net.Capabilities
+import dev.pistudio.remote.net.CertPinNeeded
+import dev.pistudio.remote.net.CertUnknown
+import dev.pistudio.remote.net.DirListing
+import dev.pistudio.remote.net.FileContent
+import dev.pistudio.remote.net.FileList
+import dev.pistudio.remote.net.Library
+import dev.pistudio.remote.net.LiveState
+import dev.pistudio.remote.net.ModelEntry
+import dev.pistudio.remote.net.Msg
+import dev.pistudio.remote.net.PaneInfo
+import dev.pistudio.remote.net.Prefs
+import dev.pistudio.remote.net.RemoteSettings
+import dev.pistudio.remote.net.UpdateInfo
+import dev.pistudio.remote.net.Usage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/** 一个对话在本机的状态。服务端是权威，这里只做乐观更新与事件回填。 */
+class ChatState(val paneId: String) {
+    var messages by mutableStateOf<List<Msg>>(emptyList())
+    var live by mutableStateOf(LiveState.empty)
+    var loading by mutableStateOf(false)
+    var sending by mutableStateOf(false)
+    var aborting by mutableStateOf(false)
+    var ui by mutableStateOf<UiRequest?>(null)
+    var model by mutableStateOf("")
+    var thinking by mutableStateOf("")
+    var levels by mutableStateOf<List<String>>(emptyList())
+    var models by mutableStateOf<List<ModelEntry>>(emptyList())
+    var loadedOnce by mutableStateOf(false)
+    /** 已发出、但服务端列表里还没出现的气泡 */
+    var pending by mutableStateOf<List<Msg>>(emptyList())
+}
+
+data class UiRequest(
+    val id: String,
+    val method: String,
+    val title: String,
+    val message: String,
+    val options: List<String>,
+    val placeholder: String,
+    val prefill: String
+)
+
+data class Toast(val text: String, val id: Long)
+
+data class RenameTarget(val file: String, val name: String, val paneId: String?)
+
+data class DeleteTarget(val file: String, val name: String, val paneId: String?)
+
+/**
+ * 全 App 唯一状态源。
+ * 事件流优先（SSE），超过 6 秒没动静就自动降级成轮询 —— 有些隧道会把 SSE 整段缓冲，
+ * 手机不能因为等流而看起来「卡住」。
+ */
+class Store(val prefs: Prefs, val api: Api) {
+
+    companion object {
+        // 服务端每 15 秒一条 `: ping` 心跳，静默阈值必须大于它，否则永远判成「要降级轮询」
+        const val IDLE_TO_POLL_MS = 40_000L
+        const val TICK_MS = 5_000L
+    }
+
+    // —— 连接与全局 ——
+    var connected by mutableStateOf(false)
+    var connecting by mutableStateOf(false)
+    var connectError by mutableStateOf("")
+    var offline by mutableStateOf(false)
+    var streamingBySse by mutableStateOf(false)
+    var panes by mutableStateOf<List<PaneInfo>>(emptyList())
+    var permissions by mutableStateOf(dev.pistudio.remote.net.Permissions.none)
+    var library by mutableStateOf(Library(emptyList(), emptyList()))
+    var libraryLoading by mutableStateOf(false)
+    var certPrompt by mutableStateOf<CertPinNeeded?>(null)
+    var certUnknown by mutableStateOf<CertUnknown?>(null)
+    var unpaired by mutableStateOf(false)
+    val toasts = mutableStateListOf<Toast>()
+
+    // —— 路由 ——
+    var tab by mutableStateOf("chats")
+    var chatPaneId by mutableStateOf<String?>(null)
+    var filesPath by mutableStateOf("")
+    var mePage by mutableStateOf("")
+    /** 绑定磁盘文件夹（跨页路由，放在根上） */
+    var dirPicker by mutableStateOf(false)
+    /** 新建对话：选项目还是绑目录 */
+    var newChatPicker by mutableStateOf(false)
+    /** 重命名 / 删除确认（跨页共用一套弹窗） */
+    var renameTarget by mutableStateOf<RenameTarget?>(null)
+    var deleteTarget by mutableStateOf<DeleteTarget?>(null)
+
+    // —— 聊天 ——
+    val chats = mutableStateMapOf<String, ChatState>()
+
+    // —— 文件面 ——
+    var fileList by mutableStateOf<FileList?>(null)
+    var fileLoading by mutableStateOf(false)
+    var fileContent by mutableStateOf<FileContent?>(null)
+
+    // —— 我的 ——
+    var settings by mutableStateOf<RemoteSettings?>(null)
+    var capabilities by mutableStateOf<Capabilities?>(null)
+    var usage by mutableStateOf<Usage?>(null)
+    var update by mutableStateOf<UpdateInfo?>(null)
+    var dirListing by mutableStateOf<DirListing?>(null)
+
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + kotlinx.coroutines.SupervisorJob())
+    private var eventJob: Job? = null
+    private var tickerJob: Job? = null
+    private var lastEventAt = 0L
+
+    fun chat(paneId: String): ChatState = chats.getOrPut(paneId) { ChatState(paneId) }
+
+    fun toast(text: String) {
+        if (text.isBlank()) return
+        toasts.add(Toast(text, System.nanoTime()))
+        scope.launch {
+            delay(2600)
+            toasts.removeAll { it.text == text && System.nanoTime() - it.id > 2_400_000_000L }
+        }
+    }
+
+    // —— 生命周期 ——
+
+    fun start() {
+        if (!prefs.paired) {
+            connected = false
+            return
+        }
+        connected = true
+        refreshState()
+        refreshLibrary()
+        startEventLoop()
+    }
+
+    fun stop() {
+        eventJob?.cancel()
+        tickerJob?.cancel()
+        eventJob = null
+        tickerJob = null
+    }
+
+    fun reconnect(url: String, code: String, onDone: (Boolean) -> Unit) {
+        connecting = true
+        connectError = ""
+        scope.launch {
+            val saved = prefs.baseUrl
+            prefs.baseUrl = url
+            try {
+                withContext(Dispatchers.IO) { api.pair(code) }
+                prefs.paired = true
+                unpaired = false
+                connected = true
+                prefs.lastPaneId = ""
+                start()
+                onDone(true)
+            } catch (e: Exception) {
+                if (e !is CertPinNeeded && e !is CertUnknown) prefs.baseUrl = saved
+                connectError = when (e) {
+                    is ApiError -> e.message ?: "配对失败"
+                    else -> e.message ?: "连不上这个地址"
+                }
+                onDone(false)
+                if (e is CertPinNeeded || e is CertUnknown) surface(e)
+            } finally {
+                connecting = false
+            }
+        }
+    }
+
+    fun leave() {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.leave() }
+            } catch (_: Exception) {
+            }
+            stop()
+            prefs.forget()
+            prefs.paired = false
+            connected = false
+            panes = emptyList()
+            chats.clear()
+            chatPaneId = null
+        }
+    }
+
+    // —— 事件流与轮询 ——
+
+    private fun startEventLoop() {
+        eventJob?.cancel()
+        tickerJob?.cancel()
+        // 连上第一条事件之前别按「静默超时」算，否则刚进来会闪一下「轮询模式」
+        lastEventAt = System.currentTimeMillis()
+        eventJob = scope.launch {
+            while (isActive) {
+                val ok = try {
+                    withContext(Dispatchers.IO) {
+                        api.events { event, data -> onEvent(event, data) }
+                    }
+                } catch (e: Exception) {
+                    if (e is ApiError && e.code == 401) {
+                        handleUnpaired()
+                        break
+                    }
+                    // 不留痕迹的话，「为什么降级成轮询」在线上根本查不出来
+                    android.util.Log.w("pi-remote", "事件流断开，降级轮询", e)
+                    false
+                }
+                streamingBySse = false
+                if (!isActive) break
+                if (!ok) {
+                    delay(2000)
+                }
+            }
+        }
+        tickerJob = scope.launch {
+            while (isActive) {
+                delay(TICK_MS)
+                val quiet = System.currentTimeMillis() - lastEventAt
+                if (quiet > IDLE_TO_POLL_MS) {
+                    // 一上来 lastEventAt 还是 0，别把「刚启动」当成「流断了」
+                    streamingBySse = false
+                    pollOnce()
+                } else {
+                    streamingBySse = true
+                }
+            }
+        }
+    }
+
+    /** @return false 表示要断开重连 */
+    private fun onEvent(event: String, data: JSONObject): Boolean {
+        lastEventAt = System.currentTimeMillis()
+        streamingBySse = true
+        when (event) {
+            "hello" -> {
+                permissions = dev.pistudio.remote.net.Permissions.from(data.optJSONObject("permissions"))
+                mergePanes(data.optJSONArray("panes"))
+            }
+
+            "pane" -> data.optJSONObject("pane")?.let { pane ->
+                val info = PaneInfo.from(pane)
+                val next = panes.filterNot { it.id == info.id } + info
+                panes = next.sortedByDescending { it.updatedAt }
+            }
+
+            "pane-removed" -> {
+                val id = data.optString("paneId")
+                panes = panes.filterNot { it.id == id }
+                if (chatPaneId == id) chatPaneId = null
+            }
+
+            "live" -> {
+                val id = data.optString("paneId")
+                chat(id).live = LiveState(
+                    text = data.optString("text"),
+                    thinking = data.optString("thinking"),
+                    tools = data.optJSONArray("tools").let { arr ->
+                        if (arr == null) emptyList() else (0 until arr.length()).map { i ->
+                            val o = arr.optJSONObject(i) ?: return@map null
+                            dev.pistudio.remote.net.ToolRef(
+                                o.optString("id"),
+                                o.optString("name"),
+                                "running"
+                            )
+                        }.filterNotNull()
+                    },
+                    streaming = data.optBoolean("streaming")
+                )
+            }
+
+            "messages" -> {
+                val id = data.optString("paneId")
+                val list = data.optJSONArray("messages")
+                if (list != null) {
+                    applyMessages(
+                        chat(id),
+                        (0 until list.length()).mapNotNull { i -> list.optJSONObject(i)?.let { Msg.from(it) } }
+                    )
+                }
+            }
+
+            "ui" -> {
+                val id = data.optString("paneId")
+                val request = data.optJSONObject("request")
+                if (request != null) {
+                    chat(id).ui = UiRequest(
+                        id = request.optString("id"),
+                        method = request.optString("method"),
+                        title = request.optString("title"),
+                        message = request.optString("message"),
+                        options = request.optJSONArray("options")?.let { arr ->
+                            (0 until arr.length()).map { arr.optString(it) }
+                        } ?: emptyList(),
+                        placeholder = request.optString("placeholder"),
+                        prefill = request.optString("prefill")
+                    )
+                }
+            }
+
+            "notice" -> toast(data.optString("message"))
+        }
+        return true
+    }
+
+    private fun mergePanes(array: org.json.JSONArray?) {
+        if (array == null) return
+        val list = (0 until array.length()).mapNotNull { i ->
+            array.optJSONObject(i)?.let { PaneInfo.from(it) }
+        }
+        if (list.isNotEmpty()) panes = list.sortedByDescending { it.updatedAt }
+    }
+
+    /** 轮询兜底：状态 + 当前对话的 live/消息 */
+    private fun pollOnce() {
+        scope.launch {
+            refreshState(silent = true)
+            val paneId = chatPaneId
+            if (paneId != null) {
+                val state = chat(paneId)
+                try {
+                    val live = withContext(Dispatchers.IO) { api.live(paneId) }
+                    state.live = live
+                    if (state.messages.isEmpty() || live.streaming || state.loadedOnce) {
+                        applyMessages(state, withContext(Dispatchers.IO) { api.messages(paneId) })
+                        state.loadedOnce = true
+                    }
+                    state.sending = false
+                } catch (_: Exception) {
+                    // 轮询失败不弹提示：断网时每秒都会进来这里
+                }
+            }
+        }
+    }
+
+    // —— 状态与库 ——
+
+    fun refreshState(silent: Boolean = false) {
+        scope.launch {
+            try {
+                val state = withContext(Dispatchers.IO) { api.state() }
+                panes = state.panes.sortedByDescending { it.updatedAt }
+                permissions = state.permissions
+                prefs.deviceLabel = state.device.name
+                offline = false
+                connected = true
+            } catch (e: Exception) {
+                offline = true
+                if (!silent) surface(e)
+            }
+        }
+    }
+
+    fun refreshLibrary() {
+        if (libraryLoading) return
+        libraryLoading = true
+        scope.launch {
+            try {
+                library = withContext(Dispatchers.IO) { api.library() }
+                offline = false
+            } catch (e: Exception) {
+                surface(e)
+            } finally {
+                libraryLoading = false
+            }
+        }
+    }
+
+    // —— 打开/新建/关闭对话 ——
+
+    fun openSession(file: String, cwd: String, title: String) {
+        scope.launch {
+            try {
+                val paneId = withContext(Dispatchers.IO) { api.openSession(file, cwd, title) }
+                if (paneId.isNotEmpty()) enterChat(paneId)
+                refreshState(silent = true)
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun newSession(projectId: String) {
+        scope.launch {
+            try {
+                val paneId = withContext(Dispatchers.IO) { api.newSession(projectId) }
+                if (paneId.isNotEmpty()) enterChat(paneId)
+                refreshState(silent = true)
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun enterChat(paneId: String) {
+        chatPaneId = paneId
+        prefs.lastPaneId = paneId
+        val state = chat(paneId)
+        if (state.loadedOnce) return
+        state.loading = true
+        scope.launch {
+            try {
+                applyMessages(state, withContext(Dispatchers.IO) { api.messages(paneId) })
+                state.live = withContext(Dispatchers.IO) { api.live(paneId) }
+                state.loadedOnce = true
+            } catch (e: Exception) {
+                surface(e)
+            } finally {
+                state.loading = false
+            }
+            loadModels(paneId)
+        }
+    }
+
+    fun closeChat() {
+        chatPaneId = null
+    }
+
+    fun closePane(paneId: String) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.closePane(paneId) }
+                panes = panes.filterNot { it.id == paneId }
+                if (chatPaneId == paneId) chatPaneId = null
+                toast("电脑上已关闭这个对话")
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    // —— 发送 ——
+
+    fun send(paneId: String, text: String, images: List<Pair<String, String>>, queue: Boolean, interrupt: Boolean) {
+        val state = chat(paneId)
+        if (state.sending) return
+        if (text.isBlank() && images.isEmpty()) return
+        state.sending = true
+        val optimistic = Msg(
+            id = "local-" + System.nanoTime(),
+            role = "user",
+            text = text,
+            thinking = "",
+            tools = emptyList(),
+            images = images.map { "data:${it.second};base64,${it.first}" },
+            timestamp = System.currentTimeMillis(),
+            input = 0,
+            output = 0,
+            cost = 0.0,
+            noteKind = ""
+        )
+        val before = state.messages
+        state.pending = state.pending + optimistic
+        state.messages = before + optimistic
+        scope.launch {
+            try {
+                val mode = withContext(Dispatchers.IO) {
+                    api.prompt(paneId, text, images, queue, interrupt)
+                }
+                prefs.setDraft(paneId, "")
+                when (mode) {
+                    "steer" -> toast("已排进当前这一步")
+                    "followUp" -> toast("这一步结束就发")
+                }
+                // 立刻回读一次，服务端事件可能比回执慢
+                applyMessages(state, withContext(Dispatchers.IO) { api.messages(paneId) })
+            } catch (e: Exception) {
+                // 没发出去：把原文退回输入框，撤掉乐观气泡
+                state.messages = before
+                state.pending = state.pending.filter { it.id != optimistic.id }
+                surface(e)
+            } finally {
+                state.sending = false
+            }
+        }
+    }
+
+    /**
+     * 服务端回读可能比手机慢一拍：刚发出去的那条还在路上，列表里暂时没有它。
+     * 直接覆盖会把乐观气泡吞掉（就是「发送后消息不显示」那个坑），
+     * 所以合并：服务端列表 + 还没被服务端确认的本地气泡。
+     */
+    private fun applyMessages(state: ChatState, server: List<Msg>) {
+        val kept = state.pending.filter { local ->
+            !server.any { it.role == "user" && it.text.trim() == local.text.trim() }
+        }
+        state.pending = kept
+        state.messages = if (kept.isEmpty()) server else server + kept
+        state.loadedOnce = true
+    }
+
+    fun stop(paneId: String) {
+        val state = chat(paneId)
+        if (state.aborting) return
+        state.aborting = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.abort(paneId) }
+            } catch (e: Exception) {
+                surface(e)
+            } finally {
+                state.aborting = false
+            }
+        }
+    }
+
+    fun respondUi(paneId: String, payload: JSONObject) {
+        val state = chat(paneId)
+        val request = state.ui ?: return
+        state.ui = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.respondUi(paneId, request.id, payload) }
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun cancelUi(paneId: String) = respondUi(paneId, JSONObject().put("cancelled", true))
+
+    // —— 会话治理 ——
+
+    fun renameSession(file: String, name: String, paneId: String?) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.renameSession(file, name, paneId) }
+                panes = panes.map { if (it.id == paneId) it.copy(title = name) else it }
+                library = library.copy(
+                    sessions = library.sessions.map { if (it.file == file) it.copy(title = name) else it }
+                )
+                toast("已改名")
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun deleteSession(file: String, paneId: String?) {
+        scope.launch {
+            try {
+                // 正开着的会话要先在电脑上关掉，否则 pi 还在往这个文件写
+                if (paneId != null) {
+                    try {
+                        withContext(Dispatchers.IO) { api.closePane(paneId) }
+                    } catch (_: Exception) {
+                    }
+                }
+                withContext(Dispatchers.IO) { api.deleteSession(file) }
+                library = library.copy(sessions = library.sessions.filterNot { it.file == file })
+                panes = panes.filterNot { it.id == paneId }
+                if (chatPaneId == paneId) chatPaneId = null
+                toast("会话已移进回收站")
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun forkSession(paneId: String, file: String, role: String, timestamp: Long, text: String?) {
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    api.forkSession(file, role, timestamp, text)
+                }
+                val newFile = result.optString("file")
+                val title = result.optString("title")
+                val cwd = panes.firstOrNull { it.id == paneId }?.projectPath.orEmpty()
+                toast("已分叉出新会话")
+                if (newFile.isNotEmpty()) {
+                    val newPane = withContext(Dispatchers.IO) { api.openSession(newFile, cwd, title) }
+                    if (newPane.isNotEmpty()) enterChat(newPane)
+                }
+                refreshLibrary()
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun loadModels(paneId: String) {
+        scope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) { api.models() }
+                val mine = list.firstOrNull { it.paneId == paneId } ?: return@launch
+                val state = chat(paneId)
+                state.model = mine.model
+                state.thinking = mine.thinking
+                state.levels = mine.levels
+                state.models = mine.models
+            } catch (_: Exception) {
+                // 模型列表读不到不影响聊天本身
+            }
+        }
+    }
+
+    fun setModel(paneId: String, key: String) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.setModel(paneId, key) }
+                chat(paneId).model = key
+                toast("已切换模型")
+                loadModels(paneId)
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun setThinking(paneId: String, level: String) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.setThinking(paneId, level) }
+                chat(paneId).thinking = level
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    // —— 我的 ——
+
+    fun loadSettings() {
+        scope.launch {
+            try {
+                settings = withContext(Dispatchers.IO) { api.settings() }
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun updateSettings(patch: JSONObject, then: (() -> Unit)? = null) {
+        scope.launch {
+            try {
+                settings = withContext(Dispatchers.IO) { api.updateSettings(patch) }
+                // 权限只能收紧：服务端会原样返回真实生效值，据此刷新闸门
+                permissions = settings!!.permissions
+                then?.let { it() }
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun loadCapabilities(projectPath: String) {
+        scope.launch {
+            try {
+                capabilities = withContext(Dispatchers.IO) { api.capabilities(projectPath) }
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun setCapability(kind: String, id: String, scopeValue: String, enabled: Boolean, projectPath: String) {
+        scope.launch {
+            try {
+                capabilities = withContext(Dispatchers.IO) {
+                    api.setCapability(kind, id, scopeValue, enabled, projectPath)
+                }
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun loadUsage(days: Int = 7) {
+        scope.launch {
+            try {
+                usage = withContext(Dispatchers.IO) { api.usage(days) }
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun checkUpdate(versionCode: Int) {
+        scope.launch {
+            try {
+                update = withContext(Dispatchers.IO) { api.update(versionCode) }
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    // —— 文件面 ——
+
+    fun loadFiles(path: String) {
+        fileLoading = true
+        scope.launch {
+            try {
+                fileList = withContext(Dispatchers.IO) { api.files(path) }
+                filesPath = fileList?.path ?: path
+            } catch (e: Exception) {
+                surface(e)
+            } finally {
+                fileLoading = false
+            }
+        }
+    }
+
+    fun openFile(path: String) {
+        scope.launch {
+            fileLoading = true
+            try {
+                fileContent = withContext(Dispatchers.IO) { api.readFile(path) }
+            } catch (e: Exception) {
+                surface(e)
+            } finally {
+                fileLoading = false
+            }
+        }
+    }
+
+    fun closeFile() {
+        fileContent = null
+    }
+
+    fun saveFile(path: String, content: String) {
+        scope.launch {
+            try {
+                fileContent = withContext(Dispatchers.IO) { api.writeFile(path, content) }
+                toast("已保存")
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun makeDirectory(path: String) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.makeDirectory(path) }
+                loadFiles(fileList?.path ?: "")
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun renameFile(path: String, name: String) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.renameEntry(path, name) }
+                loadFiles(fileList?.path ?: "")
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun deleteFile(path: String) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.deleteEntry(path) }
+                loadFiles(fileList?.path ?: "")
+                toast("已移进回收站")
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    suspend fun downloadFile(path: String): ByteArray = withContext(Dispatchers.IO) { api.download(path) }
+
+    suspend fun uploadFile(dir: String, name: String, data: ByteArray) = withContext(Dispatchers.IO) {
+        api.upload(dir, name, data)
+    }
+
+    // —— 目录与项目 ——
+
+    fun loadDirs(path: String) {
+        scope.launch {
+            dirListing = null
+            try {
+                dirListing = withContext(Dispatchers.IO) { api.dirs(path) }
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    fun makeDir(path: String, name: String) {
+        scope.launch {
+            try {
+                dirListing = withContext(Dispatchers.IO) { api.makeDir(path, name) }
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    /** 绑定磁盘文件夹：主进程会请桌面渲染进程登记，桌面侧边栏同时多出一项 */
+    fun createProject(path: String, onDone: (String) -> Unit) {
+        scope.launch {
+            try {
+                val project = withContext(Dispatchers.IO) { api.createProject(path) }
+                refreshLibrary()
+                if (project.id.isNotEmpty()) onDone(project.id)
+            } catch (e: Exception) {
+                surface(e)
+            }
+        }
+    }
+
+    // —— 错误处理 ——
+
+    private fun handleUnpaired() {
+        prefs.paired = false
+        connected = false
+        unpaired = true
+        stop()
+    }
+
+    private fun surface(e: Throwable) {
+        when (e) {
+            is CertPinNeeded -> certPrompt = e
+            is CertUnknown -> certUnknown = e
+            is ApiError -> {
+                if (e.code == 401) {
+                    handleUnpaired()
+                } else {
+                    toast(e.message ?: "操作失败")
+                }
+            }
+
+            else -> toast(e.message ?: "出错了")
+        }
+    }
+
+    /** 证书确认后重试当前页面 */
+    fun afterCertPinned() {
+        certPrompt = null
+        if (prefs.paired) {
+            connected = true
+            start()
+        }
+    }
+
+    fun retryWithHttp() {
+        val url = prefs.baseUrl
+        val host = url.substringAfter("://").substringBefore("/")
+        if (host.isNotEmpty() && url.startsWith("https://")) {
+            prefs.baseUrl = "http://$host"
+            certUnknown = null
+            if (prefs.paired) start()
+        } else {
+            certUnknown = null
+        }
+    }
+}
