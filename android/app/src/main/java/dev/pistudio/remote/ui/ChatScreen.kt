@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -64,6 +65,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -209,7 +211,7 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            items(rows, key = { it.key }) { row ->
+            itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
                 when (row) {
                     is ChatItem.Single -> MessageRow(
                         message = row.msg,
@@ -218,7 +220,13 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
                         onLong = { sheet = messageMenu(store, context, paneId, pane?.sessionFile ?: "", row.msg) }
                     )
 
-                    is ChatItem.Turn -> TurnBlock(row.steps, row.live, paneId)
+                    is ChatItem.Turn -> TurnBlock(row.steps, row.live, paneId,
+                        onToggle = { want ->
+                            store.stepOpen[row.key] = want
+                            // 展开时把这个块拉到眼前：reverseLayout 下块是往上长的，
+                            // 不管的话头部会被顶到屏幕外，就「想关都关不了」了
+                            if (want) scope.launch { listState.animateScrollToItem(index) }
+                        })
                     is ChatItem.Live -> LiveHeader(row.live, paneId)
                     is ChatItem.Stream -> MarkdownBody(row.text + " ▍", projectPath)
                 }
@@ -501,16 +509,19 @@ private fun StepRow(
 }
 
 @Composable
-private fun ThinkingText(thinking: String) {
-    // 点开「深度思考」就直接看到正文：不再套一层「思考过程 · N 字」的二次折叠
+private fun ThinkingText(thinking: String, onClose: () -> Unit) {
+    // 思考正文自己滚（上面的「深度思考」标题钉住不动），点正文任意处直接收起
     Text(
         thinking,
         style = Pi.Small,
         color = Pi.Text2,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.32f)
+            .verticalScroll(rememberScrollState())
             .clip(RoundedCornerShape(8.dp))
             .background(Pi.BgSoft)
+            .clickable { onClose() }
             .padding(11.dp)
     )
 }
@@ -618,7 +629,12 @@ private fun buildChatItems(
 
 /** 折叠时只有一行状态；展开是每一步；再点开某一步才看到那一步的思考正文 */
 @Composable
-private fun TurnBlock(steps: List<Msg>, live: dev.pistudio.remote.net.LiveState?, paneId: String) {
+private fun TurnBlock(
+    steps: List<Msg>,
+    live: dev.pistudio.remote.net.LiveState?,
+    paneId: String,
+    onToggle: (Boolean) -> Unit
+) {
     val store = AppLocals.store
     val key = "t:" + steps.first().id
     val open = store.stepOpen[key] ?: false
@@ -641,7 +657,7 @@ private fun TurnBlock(steps: List<Msg>, live: dev.pistudio.remote.net.LiveState?
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (open) Pi.BgSoft else Color.Transparent)
-                .clickable { store.stepOpen[key] = !open }
+                .clickable { onToggle(!open) }
                 .padding(vertical = if (open) 10.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -665,8 +681,17 @@ private fun TurnBlock(steps: List<Msg>, live: dev.pistudio.remote.net.LiveState?
         }
         if (open) {
             Spacer(Modifier.height(4.dp))
-            steps.forEach { StepDetail(it) }
-            if (working) live?.let { LiveStepDetail(it, paneId) }
+            // 固定高度 + 内部独立滚动：头部留在块顶部，块不再把整屏撑爆；
+            // 内部滑到底后剩下的滚动自动交给外层对话列表（verticalScroll 默认参与嵌套滚动）
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.45f)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                steps.forEach { StepDetail(it) }
+                if (working) live?.let { LiveStepDetail(it, paneId) }
+            }
         }
     }
 }
@@ -693,7 +718,7 @@ private fun StepDetail(msg: Msg) {
             }
             if (open) {
                 Spacer(Modifier.height(4.dp))
-                ThinkingText(msg.thinking)
+                ThinkingText(msg.thinking) { store.stepOpen[key] = false }
                 Spacer(Modifier.height(4.dp))
             }
         }
@@ -729,7 +754,7 @@ private fun LiveStepDetail(live: dev.pistudio.remote.net.LiveState, paneId: Stri
             }
             if (open) {
                 Spacer(Modifier.height(4.dp))
-                ThinkingText(live.thinking)
+                ThinkingText(live.thinking) { store.stepOpen[key] = false }
                 Spacer(Modifier.height(4.dp))
             }
         }
