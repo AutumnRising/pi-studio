@@ -77,7 +77,12 @@ export interface RemoteBackend {
   /** 关掉桌面端一个打开中的对话（只关窗口，不动会话记录） */
   closePane(paneId: string): Promise<RemoteUiResult>
   messages(paneId: string): Promise<RemoteMessage[]>
-  live(paneId: string): { text: string; thinking: string; tools: { id: string; name: string }[]; streaming: boolean }
+  live(paneId: string): {
+    text: string
+    thinking: string
+    tools: { id: string; name: string; status?: string }[]
+    streaming: boolean
+  }
   /**
    * 投递一条消息。返回值说明它实际怎么进去的：
    * - `direct`：pi 当时空闲，直接开新一轮

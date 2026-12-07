@@ -137,7 +137,8 @@ interface RemoteDeps {
 interface LiveState {
   text: string
   thinking: string
-  tools: { id: string; name: string }[]
+  /** status：模型发完这个调用就置 running，toolResult 回来再改 done / error */
+  tools: { id: string; name: string; status: 'running' | 'done' | 'error' }[]
 }
 
 /**
@@ -386,7 +387,12 @@ export class RemoteManager {
   }
 
   /** 轮询模式下拿当前 pane 的流式片段，SSE 被链路缓冲时手机也能看到进度 */
-  private liveOf(paneId: string): { text: string; thinking: string; tools: { id: string; name: string }[]; streaming: boolean } {
+  private liveOf(paneId: string): {
+    text: string
+    thinking: string
+    tools: { id: string; name: string; status: string }[]
+    streaming: boolean
+  } {
     const live = this.live.get(paneId) ?? { text: '', thinking: '', tools: [] }
     return {
       text: live.text,
@@ -1035,7 +1041,11 @@ export class RemoteManager {
       else if (update?.type === 'toolcall_end' && update.toolCall) {
         const call = update.toolCall
         if (!live.tools.some((item) => item.id === call.id)) {
-          live.tools.push({ id: String(call.id ?? ''), name: String(call.name ?? 'tool') })
+          live.tools.push({
+            id: String(call.id ?? ''),
+            name: String(call.name ?? 'tool'),
+            status: 'running'
+          })
         }
       } else {
         return
@@ -1043,6 +1053,23 @@ export class RemoteManager {
       this.live.set(paneId, live)
       this.registry.patch(paneId, { streaming: true, status: 'streaming' })
       this.scheduleLive(paneId)
+      return
+    }
+
+    if (type === 'message_end' && event.message?.role === 'toolResult') {
+      // 工具跑完了：把这一条标成 ✓/✗，手机端每一行的状态标识就读这个
+      const live = this.live.get(paneId)
+      const id = String(event.message?.toolCallId ?? '')
+      if (live && id && live.tools.some((item) => item.id === id)) {
+        live.tools = live.tools.map((item) =>
+          item.id === id
+            ? { ...item, status: event.message?.isError ? ('error' as const) : ('done' as const) }
+            : item
+        )
+        this.live.set(paneId, live)
+        this.registry.patch(paneId, { streaming: true, status: 'streaming' })
+        this.scheduleLive(paneId)
+      }
       return
     }
 

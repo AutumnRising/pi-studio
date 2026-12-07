@@ -135,7 +135,8 @@ data class LiveState(
             text = o.optString("text"),
             thinking = o.optString("thinking"),
             tools = o.optJSONArray("tools").toList {
-                ToolRef(it.optString("id"), it.optString("name"), "running")
+                // 旧版桌面端不带 status，默认当成进行中（本轮结束它就会进历史块，那里有真实状态）
+                ToolRef(it.optString("id"), it.optString("name"), it.optString("status", "running"))
             },
             streaming = o.optBoolean("streaming")
         )

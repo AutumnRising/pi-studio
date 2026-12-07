@@ -141,6 +141,15 @@ class Store(val prefs: Prefs, val api: Api) {
      * key 一变就把展开状态冲掉——用户正读着呢，窗口自己关了。
      */
     val stepOpen = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+
+    /**
+     * 每个「轮」展开区实测到的高度（px），按轮的 key 存。
+     *
+     * 为什么存在这里：点开折叠块时要当场把外层列表反向补偿同样的量（否则头部被顶走），
+     * 而点击那一刻还没布局、拿不到新高度——用上次量到的值就能同帧补准。
+     * 只有第一次点开（没缓存）退化成「下一帧补差」。
+     */
+    val turnH = HashMap<String, Int>()
     var dirListing by mutableStateOf<DirListing?>(null)
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + kotlinx.coroutines.SupervisorJob())

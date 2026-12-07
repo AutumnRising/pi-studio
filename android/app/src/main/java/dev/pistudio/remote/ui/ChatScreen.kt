@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -52,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +65,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -211,7 +212,7 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+            items(rows, key = { it.key }) { row ->
                 when (row) {
                     is ChatItem.Single -> MessageRow(
                         message = row.msg,
@@ -220,13 +221,17 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
                         onLong = { sheet = messageMenu(store, context, paneId, pane?.sessionFile ?: "", row.msg) }
                     )
 
-                    is ChatItem.Turn -> TurnBlock(row.steps, row.live, paneId,
-                        onToggle = { want ->
-                            store.stepOpen[row.key] = want
-                            // 展开时把这个块拉到眼前：reverseLayout 下块是往上长的，
-                            // 不管的话头部会被顶到屏幕外，就「想关都关不了」了
-                            if (want) scope.launch { listState.animateScrollToItem(index) }
-                        })
+                    is ChatItem.Turn -> TurnBlock(
+                        row.steps, row.live, paneId,
+                        onToggle = { want -> store.stepOpen[row.key] = want },
+                        // 补偿滚动必须等这一帧布局完再做：
+                        // ① 布局阶段直接改滚动会抛「performMeasureAndLayout called during measure layout」（实测直接崩）；
+                        // ② 在点击回调里提前 dispatchRawDelta 也不行——那一刻块还没长高，滚动范围不够，
+                        //    增量会被边界夹成 0，头部白被顶走一次（实测偏 364px）
+                        onShift = { d ->
+                            if (d != 0) scope.launch { listState.scroll { scrollBy(d.toFloat()) } }
+                        }
+                    )
                     is ChatItem.Live -> LiveHeader(row.live, paneId)
                     is ChatItem.Stream -> MarkdownBody(row.text + " ▍", projectPath)
                 }
@@ -411,6 +416,22 @@ private fun AssistantBlock(
             Spacer(Modifier.height(6.dp))
             ImageStrip(message.images, onImage)
         }
+        // 正文 + 只一个工具调用的那条消息不算「中间步」，走的是这里；不补这一行，
+        // 那次调用在手机上根本看不见（实测：模型「说一句 + 跑一个命令」时工具丢了）
+        if (!multiStep) {
+            message.tools.forEach { tool ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ToolStatus(tool.status)
+                    Spacer(Modifier.width(7.dp))
+                    Text("执行命令 · ${tool.name}", style = Pi.Caption, color = Pi.Text3)
+                }
+            }
+        }
         // 回复下面不再挂「思考」入口：思考只在折叠块里按步看，正文行保持干净
         Row(
             Modifier
@@ -547,7 +568,8 @@ private fun ToolChips(tools: List<dev.pistudio.remote.net.ToolRef>) {
                     .padding(horizontal = 9.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Filled.Build, null, tint = color, modifier = Modifier.size(12.dp))
+                // 状态用和步骤行同一套图标（✓ / 转圈 / ✕），别只靠颜色区分
+                ToolStatus(tool.status)
                 Spacer(Modifier.width(4.dp))
                 Text(tool.name, style = Pi.Caption, color = color)
             }
@@ -633,7 +655,8 @@ private fun TurnBlock(
     steps: List<Msg>,
     live: dev.pistudio.remote.net.LiveState?,
     paneId: String,
-    onToggle: (Boolean) -> Unit
+    onToggle: (Boolean) -> Unit,
+    onShift: (Int) -> Unit
 ) {
     val store = AppLocals.store
     val key = "t:" + steps.first().id
@@ -645,6 +668,8 @@ private fun TurnBlock(
         if (live != null && live.text.isNotEmpty()) store.stepOpen.remove("live:$paneId")
     }
     var stepCount = 0
+    // 0＝没有待补偿；1＝整块刚展开（补满额）；2＝块内部变化（补差值）
+    var pending by remember(key) { mutableIntStateOf(0) }
     var cost = 0.0
     for (s in steps) {
         stepCount += if (s.tools.isEmpty()) 1 else s.tools.size
@@ -657,8 +682,19 @@ private fun TurnBlock(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (open) Pi.BgSoft else Color.Transparent)
-                .clickable { onToggle(!open) }
-                .padding(vertical = if (open) 10.dp else 0.dp),
+                .clickable {
+                    // reverseLayout 的 LazyColumn 项是往上长的：块长多少，头部就被顶走多少，
+                    // 所以要把外层列表反向补掉同样的量，头部才能原地不动。
+                    // 点开：等量完真实高度再补（onSizeChanged）；收起：内容节点直接离开组合，
+                    // 不会再有布局回调，只能拿 Store 里缓存的高度当场排一次反向滚动。
+                    val want = !open
+                    val h = store.turnH[key] ?: 0
+                    if (want) pending = 1 else if (h > 0) onShift(-h)
+                    onToggle(want)
+                }
+                // 内边距不随 open 变：头部高度恒定的话，「块长了多少」就等于「内容区长多少」，
+                // 补偿量才能精确对上（之前差 26px 就是这 10dp 不对称造成的）
+                .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(if (open) "▾" else "▸", style = Pi.Small, color = Pi.Text3)
@@ -680,17 +716,32 @@ private fun TurnBlock(
             )
         }
         if (open) {
-            Spacer(Modifier.height(4.dp))
             // 固定高度 + 内部独立滚动：头部留在块顶部，块不再把整屏撑爆；
             // 内部滑到底后剩下的滚动自动交给外层对话列表（verticalScroll 默认参与嵌套滚动）
+            // 上下留白写在内容区**内部**：块外的任何高度变化都不在补偿量的测量范围内，会把头部带跑
             Column(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.45f)
+                    // 量的是这一块**真正占的高度**（已被 maxH 截断）：挂在 verticalScroll 外侧才行，
+                    // 挂内侧量到的是未截断的内容高，十步的轮会补偿过量、把头部反向弹飞
+                    .onSizeChanged {
+                        // 只在用户刚点过的情况下补偿：滚进视口时的首次布局不能补，否则列表会自己动
+                        when (pending) {
+                            // 整块从 0 长到 h：外层列表往下补满额 h（不是和缓存比差值，
+                            // 缓存里存的就是 h，比差值会算出 0，头部就白被顶走一次）
+                            1 -> onShift(it.height)
+                            // 块内部（某步的思考）展开/收起：只补变化的那一截
+                            2 -> onShift(it.height - (store.turnH[key] ?: it.height))
+                        }
+                        if (pending != 0) pending = 0
+                        store.turnH[key] = it.height
+                    }
                     .verticalScroll(rememberScrollState())
+                    .padding(top = 4.dp, bottom = 8.dp)
             ) {
-                steps.forEach { StepDetail(it) }
-                if (working) live?.let { LiveStepDetail(it, paneId) }
+                steps.forEach { StepDetail(it) { pending = 2 } }
+                if (working) live?.let { LiveStepDetail(it, paneId) { pending = 2 } }
             }
         }
     }
@@ -698,7 +749,7 @@ private fun TurnBlock(
 
 /** 展开后的一小步：`▸ 深度思考`（点开才是思考正文）+ 这步调了哪些工具 */
 @Composable
-private fun StepDetail(msg: Msg) {
+private fun StepDetail(msg: Msg, onInnerToggle: () -> Unit = {}) {
     val store = AppLocals.store
     val key = "s:" + msg.id
     val open = store.stepOpen[key] ?: false
@@ -708,7 +759,10 @@ private fun StepDetail(msg: Msg) {
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { store.stepOpen[key] = !open }
+                    .clickable {
+                        onInnerToggle()
+                        store.stepOpen[key] = !open
+                    }
                     .padding(vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -718,23 +772,50 @@ private fun StepDetail(msg: Msg) {
             }
             if (open) {
                 Spacer(Modifier.height(4.dp))
-                ThinkingText(msg.thinking) { store.stepOpen[key] = false }
+                ThinkingText(msg.thinking) {
+                    onInnerToggle()
+                    store.stepOpen[key] = false
+                }
                 Spacer(Modifier.height(4.dp))
             }
         }
         msg.tools.forEach { tool ->
-            Text(
-                "执行命令 · ${tool.name}",
-                style = Pi.Small,
-                color = Pi.Text3,
-                modifier = Modifier.padding(vertical = 6.dp)
-            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ToolStatus(tool.status)
+                Spacer(Modifier.width(7.dp))
+                Text("执行命令 · ${tool.name}", style = Pi.Small, color = Pi.Text3)
+            }
         }
     }
 }
 
+/** 工具执行状态：跑完 ✓ / 进行中转圈 / 报错 ✗ */
 @Composable
-private fun LiveStepDetail(live: dev.pistudio.remote.net.LiveState, paneId: String) {
+private fun ToolStatus(status: String) {
+    when (status) {
+        "error" -> Text("✕", style = Pi.Small, color = Pi.Danger)
+        "running" -> CircularProgressIndicator(
+            modifier = Modifier.size(13.dp),
+            strokeWidth = 1.7.dp,
+            color = Pi.Text3,
+            trackColor = Color.Transparent
+        )
+
+        else -> Text("✓", style = Pi.Small, color = Pi.Ok)
+    }
+}
+
+@Composable
+private fun LiveStepDetail(
+    live: dev.pistudio.remote.net.LiveState,
+    paneId: String,
+    onInnerToggle: () -> Unit = {}
+) {
     val store = AppLocals.store
     val key = "live:$paneId"
     val open = store.stepOpen[key] ?: false
@@ -744,7 +825,10 @@ private fun LiveStepDetail(live: dev.pistudio.remote.net.LiveState, paneId: Stri
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { store.stepOpen[key] = !open }
+                    .clickable {
+                        onInnerToggle()
+                        store.stepOpen[key] = !open
+                    }
                     .padding(vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -754,17 +838,24 @@ private fun LiveStepDetail(live: dev.pistudio.remote.net.LiveState, paneId: Stri
             }
             if (open) {
                 Spacer(Modifier.height(4.dp))
-                ThinkingText(live.thinking) { store.stepOpen[key] = false }
+                ThinkingText(live.thinking) {
+                    onInnerToggle()
+                    store.stepOpen[key] = false
+                }
                 Spacer(Modifier.height(4.dp))
             }
         }
         live.tools.forEach { tool ->
-            Text(
-                "执行命令 · ${tool.name}",
-                style = Pi.Small,
-                color = Pi.Text3,
-                modifier = Modifier.padding(vertical = 6.dp)
-            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ToolStatus(tool.status)
+                Spacer(Modifier.width(7.dp))
+                Text("执行命令 · ${tool.name}", style = Pi.Small, color = Pi.Text3)
+            }
         }
     }
 }
