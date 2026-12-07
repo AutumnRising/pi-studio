@@ -804,6 +804,24 @@ function registerIpc(): void {
     })
     return result.canceled ? '' : (result.filePaths[0] ?? '')
   })
+  // 手机端安装包：单独更新，不用重装桌面端
+  ipcMain.handle('remote:apk-status', async (event) => {
+    if (!trusted(event)) throw new Error('untrusted sender')
+    return remoteManager.apkStatus()
+  })
+  ipcMain.handle('remote:apk-check', async (event) => {
+    if (!trusted(event)) throw new Error('untrusted sender')
+    return remoteManager.apkCheck()
+  })
+  ipcMain.handle('remote:apk-download', async (event) => {
+    if (!trusted(event)) throw new Error('untrusted sender')
+    return remoteManager.apkDownload()
+  })
+  ipcMain.handle('remote:apk-reset', async (event) => {
+    if (!trusted(event)) throw new Error('untrusted sender')
+    return remoteManager.apkReset()
+  })
+
   ipcMain.handle('remote:sakura-login', async (event) => {
     if (!trusted(event)) throw new Error('untrusted sender')
     await remoteManager.openSakuraLogin()

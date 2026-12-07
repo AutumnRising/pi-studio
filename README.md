@@ -166,6 +166,7 @@ Windows x64 的安装包与免安装版发布在 [Releases](https://github.com/A
 - **配对**：开启后生成二维码与 8 位配对码，手机扫码（或手动输入）即完成配对；配对码 10 分钟有效、用一次就换新，已配对设备可在设置页单独移除。设备名按 UA 显示为「Android SM-S9180 · Chrome」这类形式（早期版本存的是 `navigator.platform`，会显示成 `Linux aarch64`，手机刷新页面后自动纠正）；同一台手机重新配对会复用原记录并换发 token，不会在设备列表里越堆越多。
 - **公网通道**：推荐**樱花 frp**（`natfrp.com`，免费隧道够用）——它给固定地址，电脑重启、隧道重连都不变，App 记住一次就能一直用；走 TCP 直连也不缓冲 SSE，手机端能真正看到流式输出。界面里选「樱花 frp（推荐，地址固定）」后填访问密钥（16 或 32 位）再挑一条隧道即可，frpc 由应用托管，退出时连带结束进程树。**免费隧道多为 TCP 类型、只转发明文 http**：应用给出的地址直接就是 `http://节点:端口`，扫码即连；只有手动填了 https 地址才会先弹一次证书确认，那时选「改用 http 重试」即可。其余通道：Cloudflare 快速隧道（免账号免域名，但地址每次重启都变，且会把 SSE 缓冲成整段结束）、Cloudflare 固定隧道（自有域名）、ngrok 免费固定域名，或自建 frp / Tailscale 填进「手动地址」。服务只监听回环地址，不会在局域网里裸奔。
 - **装成 Android App**：`npm run android` 调 Gradle（Kotlin + Jetpack Compose）产出 `dist-android/pi-remote-<版本>.apk`，需要本机有 JDK 17+ 与 Android SDK（platform 34）；Gradle 本体、缓存与依赖镜像地址写在 `android/` 里，国内网络走阿里云镜像能拉通。同一个文件会同步到 `resources/pi-studio-remote.apk`，手机浏览器打开公网地址后即可下载安装。**版本号只写在 `android/gradle.properties`（`pi.versionCode` / `pi.versionName`）**，构建脚本与 App 自报版本都从这一处取。3.0 起重写为 Kotlin + Compose（旧版纯 Java + 系统控件冻结在 `android-legacy/`）：包名与签名密钥不变，覆盖安装即保留配对信息，无需重新配对。
+- **手机 App 与桌面端分开更新**：桌面端对外提供安装包时，优先读 `%APPDATA%/pi-studio/remote/pi-studio-remote.apk`（可替换），没有才用安装包里那份（只作出厂兜底）。设置页「手机接入 → 装成 Android App」会显示当前提供的是哪份、来源与构建时间，旁边有「检查更新 / 更新到 x.y.z」：桌面端从 GitHub Release 拉 `pi-remote-latest.json` 比对 `versionCode`，确认后拉 apk 并校 sha256。**于是更新手机端不必重装桌面端**；手机上「我的 → 检查更新」就能装新版。
 - **检查更新**：App 的「我的 → 关于 → 检查更新」会问电脑端 `resources/` 里那份安装包是哪个版本（服务端读构建时写下的 `pi-studio-remote.apk.json`，不解析 apk），比本机 `versionCode` 新就弹出「下载安装包」，用系统浏览器下载后覆盖安装即可，配对信息保留。网页版在抽屉底部有同样的入口，只展示电脑端版本与安装包版本（浏览器拿不到手机上装的版本号）；Android 上还会多一个「下载手机安装包」按钮，直接指向 `/app.apk`。
 - **App 里能做什么**：底部三个页签——**对话 / 文件 / 我的**，纯白浅色界面（不做深色模式）。「对话」列出电脑上已打开的会话与按项目分组的历史会话（可搜索），点「新建对话」选项目即可开新会话；**还能直接绑定磁盘文件夹**：「新建对话」里的「绑定磁盘文件夹」会打开目录选择页（起点是用户目录 / 桌面 / 文档 / 下载 / 各盘符，桌面与文档走系统 known folder，被 OneDrive 重定向也能找对），可以逐级翻、手输绝对路径，路径不存在还能一键就地新建；选定后立刻登记成电脑上的项目（桌面侧边栏同时多出一项）并直接开一个新对话；**长按会话可以改名、在电脑上关掉这个窗口、或把会话记录删进回收站**（关窗口不动记录，删记录会先关窗再移走）。「我的」看设备与连接状态（实时推送 / 轮询降级）、手机权限、技能与插件开关、最近 7 天用量、对话设置、检查更新，以及退出配对。
 - **对话页**：流式输出、工具 chip、思考过程折叠成一行摘要、Markdown（含 GFM 表格、代码块、图片）、发图、停止生成、**排队发送与打断本轮**、扩展的确认/选择/输入请求；长按消息可复制或**从这里回溯**（分叉出新会话）；模型与思考等级在顶部 chip 直接切。生成中主按钮始终是「停止」，输入内容时才出现「排队发送 / 打断再发」——排队是 steer（不打断，排在当前工具批次之后），打断是 abort 后重发。
@@ -219,8 +220,8 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 
 | 产物 | 说明 |
 | --- | --- |
-| `dist/Pi-Studio-Setup-0.1.16.exe` | NSIS 安装器：可选安装目录、桌面与开始菜单快捷方式、自带卸载程序 |
-| `dist/Pi-Studio-Portable-0.1.16.exe` | 单文件免安装版，双击即用，不写注册表 |
+| `dist/Pi-Studio-Setup-0.1.17.exe` | NSIS 安装器：可选安装目录、桌面与开始菜单快捷方式、自带卸载程序 |
+| `dist/Pi-Studio-Portable-0.1.17.exe` | 单文件免安装版，双击即用，不写注册表 |
 
 几个必须知道的点：
 
@@ -229,13 +230,14 @@ npm run dist:dir  # 只解包成 dist/win-unpacked，用来排查"打包后才�
 - **图标**：`build/icon.ico` 是 9 档尺寸的成品，改了 `resources/icon.png` 后要重跑 `python scripts/make-icon.py`（同时生成窗口用的 `resources/icon.ico` 和托盘用的 `resources/tray.ico`）。本机有 `node_modules/electron/dist` 时构建会直接拷它（免去联网解包），这时 electron-builder 不替换 exe 图标，所以 exe 图标由 `scripts/after-pack.cjs` 用 resedit 写回；Windows 的任务栏图标按 AUMID 缓存，换图标后若仍显示旧图，需要把 `appId` 与 `setAppUserModelId` 一起换成新值。
 - **构建配置在 `electron-builder.config.cjs`**（不在 `package.json` 里）：`electronDist` 只在 `node_modules/electron/dist/electron.exe` 存在时才生效，CI 上没有该目录就走正常下载，不会再报 `The specified electronDist does not exist`。因为 `.cjs` 不会被自动发现，脚本与工作流都显式带 `--config electron-builder.config.cjs`。
 - **托盘**：设置 →「窗口与托盘」可开启「关闭窗口时收进托盘」（默认关闭）。开启后窗口 `close` 只隐藏，pi 会话、手机接入与樱花签到继续运行；托盘菜单只有「打开 / 退出」，单击图标回到主界面。
-- **手机端 APK**：`resources/pi-studio-remote.apk` 由 `npm run android` 生成，已入库（约 1.5 MB），CI 才能打出带「下载手机 App」入口的安装包。重新构建会改写这个文件，提交时留意 diff。`android/keystore/` 是签名密钥，**不进仓库**，换机器构建前要先拷回去（丢了就没法给老用户发覆盖安装的升级包）。
+- **手机端 APK**：`resources/pi-studio-remote.apk` 由 `npm run android` 生成，已入库（约 1.5 MB），它是安装包里的**出厂兜底**那份；真正对外提供的是 `%APPDATA%/pi-studio/remote/` 里那份（构建脚本会自动同步过去，桌面端也能自己从 Release 更新）。重新构建会改写 `resources/` 这个文件，提交时留意 diff。`android/keystore/` 是签名密钥，**不进仓库**，换机器构建前要先拷回去（丢了就没法给老用户发覆盖安装的升级包）。
+- **`pi-remote-latest.json`** 是「手机端单独更新」的清单（`versionName` / `versionCode` / `size` / `sha256` / 资产名），由 `scripts/apk-manifest.mjs` 生成，本地放 `dist-android/`、CI 上传到 Release。桌面端只读 `.../releases/latest/download/pi-remote-latest.json` 这个固定地址，所以下一次发版**必须把这个 json 一起传**，否则手机端「检查更新」会报 404。
 - 目前只出 Windows x64（`electronLanguages` 裁到 `zh-CN` / `en-US`）；macOS / Linux 需在对应系统上执行 `electron-builder --mac` / `--linux`。
 
 对外发布只需推标签，构建与发 Release 都在 CI 完成；若仓库里有 `docs/release-notes/<标签>.md`，用它当 Release 说明，否则用 GitHub 自动生成的说明：
 
 ```bash
-git tag v0.1.16
+git tag v0.1.17
 git push origin --tags
 ```
 

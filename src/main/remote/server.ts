@@ -24,6 +24,7 @@ import type {
 } from '@shared/types'
 import mobileHtml from './mobile.html?raw'
 import { imageMime } from './images'
+import { apkFile, readApkInfo } from './apkStore'
 import type { TerminalState } from './terminal'
 
 const COOKIE = 'pi_remote'
@@ -443,36 +444,27 @@ export class RemoteServer {
   }
 
   /**
-   * 手机端「检查更新」：电脑端版本 + `resources/` 里那个 apk 的版本。
-   * apk 的 versionCode/versionName 由 `scripts/build-apk.mjs` 构建时写进同名 `.json`，
-   * 服务端不解析 apk（没有 aapt），只读这份元数据。缺失时 `app` 为 null，
-   * 手机端据此提示「电脑上还没打包手机 App」。
+   * 手机端「检查更新」：电脑端版本 + 当前对外提供的那份 apk 的版本。
+   * apk 从哪来见 `apkStore.ts`（下载过的优先，没有才用安装包里那份），
+   * 所以手机更新不必重装桌面端。apk 的 versionCode/versionName 由
+   * `scripts/build-apk.mjs` 构建时写进同名 `.json`，服务端不解析 apk（没有 aapt），只读这份元数据。
+   * 两处都没有时 `app` 为 null，手机端据此提示「电脑上还没打包手机 App」。
    */
   private async updateInfo(rawCode: string | null): Promise<{
     desktop: string
     app: { versionName: string; versionCode: number; size: number; builtAt: number; url: string } | null
     hasUpdate: boolean
   }> {
-    const dir = join(app.getAppPath(), 'resources')
-    let info: { versionName: string; versionCode: number; size: number; builtAt: number; url: string } | null = null
-    try {
-      const meta = JSON.parse(
-        await readFile(join(dir, 'pi-studio-remote.apk.json'), 'utf8')
-      ) as Record<string, unknown>
-      const file = await stat(join(dir, 'pi-studio-remote.apk'))
-      const versionCode = Number(meta.versionCode)
-      if (file.isFile() && Number.isFinite(versionCode) && versionCode > 0) {
-        info = {
-          versionName: String(meta.versionName ?? ''),
-          versionCode,
-          size: file.size,
-          builtAt: Number(meta.builtAt) || 0,
+    const found = await readApkInfo()
+    const info = found
+      ? {
+          versionName: found.versionName,
+          versionCode: found.versionCode,
+          size: found.size,
+          builtAt: found.builtAt,
           url: '/app.apk'
         }
-      }
-    } catch {
-      info = null
-    }
+      : null
     const local = Number(rawCode ?? '')
     const known = rawCode !== null && rawCode.trim() !== '' && Number.isFinite(local) && local > 0
     return {
@@ -535,10 +527,10 @@ export class RemoteServer {
 
     if (path === '/app.apk') {
       // 手机还没配对时也要能装 App，所以这个路由不要求 cookie
-      const file = join(app.getAppPath(), 'resources', 'pi-studio-remote.apk')
-      const info = await stat(file).catch(() => null)
-      if (!info?.isFile()) {
-        sendJson(res, 404, { error: '还没有构建手机 App：在电脑上运行 npm run android' })
+      const file = await apkFile()
+      const info = file ? await stat(file).catch(() => null) : null
+      if (!file || !info?.isFile()) {
+        sendJson(res, 404, { error: '电脑上还没有手机安装包：在「设置 → 手机接入」里点一次检查更新' })
         return
       }
       res.writeHead(200, {

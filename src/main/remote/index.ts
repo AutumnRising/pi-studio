@@ -29,6 +29,8 @@ import type {
   RemoteSessionInfo,
   RemoteSettings,
   RemoteStatus,
+  RemoteApkInfo,
+  RemoteApkStatus,
   RemoteUiResult,
   RemoteUsage,
   SakuraAccount,
@@ -36,6 +38,7 @@ import type {
   SakuraTunnel
 } from '@shared/types'
 import type { PiManager } from '../piManager'
+import { checkApkUpdate, downloadApk, readApkInfo, resetApk, type ApkInfo } from './apkStore'
 import { isPathInside, piSessionsDir, userDataDir } from '../paths'
 import { listCapabilities, setCapabilityEnabled, setToolEnabled } from '../capabilities'
 import { appendSessionName, forkSession, usageReport } from '../sessions'
@@ -884,6 +887,51 @@ export class RemoteManager {
     const status = await this.status()
     this.deps.send('remote:status', status)
     return status
+  }
+
+  /**
+   * 手机端安装包：与桌面端分开更新（实现都在 `apkStore.ts`）。
+   * 不要把 apk 的绝对路径发给渲染进程，用不上，也没必要把目录结构抛给前端。
+   */
+  private static publicApk(info: ApkInfo | null): RemoteApkInfo | null {
+    return info
+      ? {
+          versionName: info.versionName,
+          versionCode: info.versionCode,
+          size: info.size,
+          builtAt: info.builtAt,
+          source: info.source
+        }
+      : null
+  }
+
+  async apkStatus(): Promise<RemoteApkStatus> {
+    return { current: RemoteManager.publicApk(await readApkInfo()), latest: null, hasUpdate: false, auto: true }
+  }
+
+  async apkCheck(): Promise<RemoteApkStatus> {
+    const status = await checkApkUpdate()
+    return { ...status, current: RemoteManager.publicApk(status.current) }
+  }
+
+  async apkDownload(): Promise<{ ok: boolean; error?: string; version?: string }> {
+    const result = await downloadApk((received, total, speed) => {
+      this.deps.send('remote:download', { active: true, source: '手机安装包', received, total, speed })
+    })
+    this.deps.send('remote:download', {
+      active: false,
+      source: '手机安装包',
+      received: 0,
+      total: 0,
+      speed: 0,
+      error: result.error
+    })
+    return result
+  }
+
+  async apkReset(): Promise<RemoteApkStatus> {
+    await resetApk()
+    return this.apkStatus()
   }
 
   async installTunnel(): Promise<{ ok: boolean; error?: string; source?: string }> {

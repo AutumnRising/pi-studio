@@ -571,6 +571,34 @@ export interface RemoteStatus {
   error?: string
 }
 
+/** 当前对外提供的手机安装包（下载过的优先，没有则用安装包里那份） */
+export interface RemoteApkInfo {
+  versionName: string
+  versionCode: number
+  size: number
+  builtAt: number
+  /** downloaded = 电脑自己下载的（可单独更新）；bundled = 安装包里带的出厂那份 */
+  source: 'downloaded' | 'bundled'
+}
+
+/** GitHub Release 上那份清单 `pi-remote-latest.json` */
+export interface RemoteApkLatest {
+  versionName: string
+  versionCode: number
+  builtAt: number
+  size: number
+  file: string
+  sha256?: string
+}
+
+export interface RemoteApkStatus {
+  current: RemoteApkInfo | null
+  latest: RemoteApkLatest | null
+  hasUpdate: boolean
+  auto: boolean
+  error?: string
+}
+
 /** cloudflared 下载进度：source 为空表示正在并发测速选源 */
 export interface RemoteDownloadState {
   active: boolean
@@ -1051,6 +1079,11 @@ export interface WindowApi {
     sakuraTunnels: () => Promise<SakuraTunnel[]>
     downloadFrpc: () => Promise<{ ok: boolean; error?: string; version?: string }>
     pickFrpc: () => Promise<string>
+    /** 手机端安装包与桌面端解耦：看当前提供的是哪份、能不能单独更新（不用重装桌面端） */
+    apkStatus: () => Promise<RemoteApkStatus>
+    apkCheck: () => Promise<RemoteApkStatus>
+    apkDownload: () => Promise<{ ok: boolean; error?: string; version?: string }>
+    apkReset: () => Promise<RemoteApkStatus>
     openSakuraLogin: () => Promise<void>
     sakuraCheckin: () => Promise<SakuraPanel>
     onStatus: (cb: (status: RemoteStatus) => void) => () => void

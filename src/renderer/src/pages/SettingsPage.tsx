@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { RemoteConfig, RemoteDownloadState, RemoteStatus, SakuraPanel } from '@shared/types'
+import type { RemoteApkStatus, RemoteConfig, RemoteDownloadState, RemoteStatus, SakuraPanel } from '@shared/types'
 import {
   AppWindow,
   CalendarCheck,
@@ -103,6 +103,8 @@ function RemoteCard(): React.JSX.Element {
   const [sakuraPanel, setSakuraPanel] = useState<SakuraPanel | null>(null)
   const [sakuraBusy, setSakuraBusy] = useState(false)
   const [signinAt, setSigninAt] = useState('09:30')
+  const [apk, setApk] = useState<RemoteApkStatus | null>(null)
+  const [apkBusy, setApkBusy] = useState(false)
   const inited = useRef(false)
 
   useEffect(() => {
@@ -115,6 +117,10 @@ function RemoteCard(): React.JSX.Element {
     })
     const offDownload = window.piStudio.remote.onDownload((next) => {
       if (alive) setProgress(next.active ? next : null)
+    })
+    // 手机包与桌面端分开更新，这里只拿当前提供的那份版本，不联网
+    void window.piStudio.remote.apkStatus().then((next) => {
+      if (alive) setApk(next)
     })
     return () => {
       alive = false
@@ -159,6 +165,50 @@ function RemoteCard(): React.JSX.Element {
       toast('error', error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const checkApk = async (): Promise<void> => {
+    setApkBusy(true)
+    try {
+      const next = await window.piStudio.remote.apkCheck()
+      setApk(next)
+      if (next.error) toast('error', next.error)
+      else if (next.hasUpdate) toast('success', `手机端有新版 ${next.latest?.versionName}`)
+      else toast('success', '手机安装包已是最新')
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : String(error))
+    } finally {
+      setApkBusy(false)
+    }
+  }
+
+  const updateApk = async (): Promise<void> => {
+    setApkBusy(true)
+    try {
+      const result = await window.piStudio.remote.apkDownload()
+      if (!result.ok) {
+        toast('error', result.error || '下载失败')
+        return
+      }
+      setApk(await window.piStudio.remote.apkStatus())
+      toast('success', `手机安装包已更新到 ${result.version}；手机上点「检查更新」就能装新版，桌面端不用重装`)
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : String(error))
+    } finally {
+      setApkBusy(false)
+    }
+  }
+
+  const resetApk = async (): Promise<void> => {
+    setApkBusy(true)
+    try {
+      setApk(await window.piStudio.remote.apkReset())
+      toast('success', '已改回安装包里那份')
+    } catch (error) {
+      toast('error', error instanceof Error ? error.message : String(error))
+    } finally {
+      setApkBusy(false)
     }
   }
 
@@ -1215,22 +1265,55 @@ function RemoteCard(): React.JSX.Element {
           <div className="set-card-body">
             <div className="remote-notes" style={{ marginTop: 0 }}>
               <div>
-                配合 <code>npm run android</code> 生成的安装包：手机浏览器打开上面的公网地址，页面里点「下载
-                Android 安装包」即可安装。2.0 起是原生界面，分「会话 / 历史 / 我的」三屏，不再加载手机网页。
+                手机浏览器打开上面的地址，页面里点「下载 Android 安装包」即可安装。3.0 起是
+                Kotlin + Compose 的原生界面，底部三屏「对话 / 文件 / 我的」，手机上不放开命令行。
               </div>
               <div>
                 首次打开 App 时点「从相册识别二维码」，选一张这块二维码的照片（或截图传过去），地址与配对码会自动填好。
+                配对凭据存在 App 本地，地址不变就一直有效；覆盖安装升级不用重新配对。
               </div>
               <div>
-                配对凭据存在 App 本地，只要地址不变就一直有效。从 1.x 的网页版升级时不通用，需要重新配对一次。
-                推荐用樱花 frp：地址固定、重启不变，App 配一次就长期有效。Cloudflare 快速隧道每次重启都换域名，
-                只适合临时连接。
-              </div>
-              <div>
-                樱花免费隧道多为 TCP，只转发明文 http。电脑上显示的地址已经带 http:// 与端口，照原样填就行。如果仍然提示证书问题，选「改用 http 重试」；只看到「证书校验没通过」而没有重试按钮，说明装的是 2.0.4 之前的版本，重新下载安装一次。
+                隧道地址照电脑上显示的原样填。免费隧道节点常常多个用户共用一张证书、与地址域名对不上，
+                App 会把证书摆出来让你「确认并记住这一张」（等价浏览器的「继续访问」），只记这一张，证书换了会再问。
+                推荐樱花 frp：地址固定、重启不变；Cloudflare 快速隧道每次重启都换域名，只适合临时连接。
               </div>
             </div>
-            <div className="remote-url mono">/app.apk · dist-android/pi-remote-2.0.4.apk</div>
+
+            <div className="remote-device">
+              <div className="remote-device-main">
+                <div className="n">手机安装包 · {apk?.current ? apk.current.versionName : '未打包'}</div>
+                <div className="d mono">
+                  {apk?.current
+                    ? `code ${apk.current.versionCode} · ${
+                        apk.current.source === 'downloaded' ? '电脑上下载的，可单独更新' : '安装包里那份'
+                      } · ${new Date(apk.current.builtAt).toLocaleString('zh-CN', {
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })}`
+                    : '在电脑上跑 npm run android，或点下面的检查更新从 Release 拉一份'}
+                  {apk?.latest ? ` · Release 最新 ${apk.latest.versionName}` : ''}
+                </div>
+                {apk?.error ? <div className="d">{apk.error}</div> : null}
+              </div>
+              <button className="btn ghost sm" disabled={apkBusy} onClick={() => void checkApk()}>
+                <RefreshCw size={12} /> 检查更新
+              </button>
+              {apk?.hasUpdate ? (
+                <button className="btn sm" disabled={apkBusy} onClick={() => void updateApk()}>
+                  <Download size={12} /> 更新到 {apk.latest?.versionName}
+                </button>
+              ) : null}
+              {apk?.current?.source === 'downloaded' ? (
+                <button className="btn ghost sm" disabled={apkBusy} onClick={() => void resetApk()}>
+                  改用内置版
+                </button>
+              ) : null}
+            </div>
+            <div className="remote-url mono">
+              手机安装包与桌面端分开更新：这里更新完，手机上「我的 → 检查更新」就能装新版，不用重装桌面端。
+            </div>
           </div>
         </div>
       )}

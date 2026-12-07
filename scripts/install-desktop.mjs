@@ -17,7 +17,7 @@
  * 只覆盖程序文件，不碰 %APPDATA%\pi-studio（配置、会话、手机配对记录都在那儿）。
  */
 import { createRequire } from 'node:module'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -167,12 +167,21 @@ if (DRY) {
 // —— 4. 静默安装 ——
 
 console.log('\n安装中…')
-const r = spawnSync(installer, ['/S'], { windowsHide: true, stdio: 'inherit' })
-if (r.status !== 0) fail(`安装包退出码 ${r.status}`)
+// stdio 必须 ignore：electron-builder 的 NSIS 带了 runAfterFinish，装完会自己把 App 拉起来，
+// 继承 stdio 的话这条命令会一直等到 App 退出（表现就是「装完了但命令挂住 / aborted」）。
+// 所以也不靠它的退出码判成败，改成轮询注册表版本号。
+const beforeVersion = before?.version || ''
+spawnSync(installer, ['/S'], { windowsHide: true, stdio: 'ignore' })
 
 // —— 5. 核对结果 ——
 
-const after = installed()
+// 注册表要等安装程序写完，最多等 60 秒
+let after = null
+for (let i = 0; i < 30; i += 1) {
+  after = installed()
+  if (after && after.version === wantVersion && after.version !== beforeVersion) break
+  spawnSync('powershell', ['-NoProfile', '-Command', 'Start-Sleep -Milliseconds 2000'], { windowsHide: true })
+}
 if (!after) fail('装完读不到卸载项，检查一下是不是被安全软件拦了')
 if (after.version !== wantVersion) fail(`装完版本是 ${after.version}，期望 ${wantVersion}`)
 
@@ -184,7 +193,10 @@ console.log(`  app.asar        ${fs.existsSync(asar) ? fs.statSync(asar).mtime.t
 console.log(`  内嵌手机包      ${bundledApk(asar) || '读不到'}`)
 
 if (LAUNCH && fs.existsSync(exe)) {
-  spawnSync('cmd', ['/c', 'start', '', exe], { detached: true, windowsHide: true, stdio: 'ignore' })
+  // 必须 spawn + unref：拿 spawnSync 等一个 GUI 进程会把整条命令挂住
+  // （上次「装完了但命令 aborted」就是这么来的）
+  const child = spawn(exe, [], { detached: true, stdio: 'ignore' })
+  child.unref()
   console.log('  已重新打开')
 }
 console.log('\n配置与会话没动（%APPDATA%\\pi-studio），手机配对记录还在。')

@@ -48,16 +48,11 @@ jobs:
         run: npx electron-builder --win nsis portable --publish never --config electron-builder.config.cjs
 
       # APK 由 npm run android 产出并入库，CI 不再装 Android SDK；
-      # 发布时带上它，别人才不用先装桌面端才能拿到手机端
-      - name: 收集手机端安装包
-        shell: pwsh
-        run: |
-          $manifest = Get-Content android/AndroidManifest.xml -Raw
-          $match = [regex]::Match($manifest, 'android:versionName="([^"]+)"')
-          if (-not $match.Success) { throw '读不到 AndroidManifest.xml 里的 versionName' }
-          $name = "dist/pi-remote-$($match.Groups[1].Value).apk"
-          Copy-Item resources/pi-studio-remote.apk $name
-          Write-Output "APK: $name"
+      # 发布时带上它，别人才不用先装桌面端才能拿到手机端。
+      # 同时生成 pi-remote-latest.json：桌面端靠它单独更新手机安装包（不用重装桌面端）。
+      # 版本号只读 android/gradle.properties —— 清单里那份早就没了，别再照旧写法去抓。
+      - name: 收集手机端安装包与清单
+        run: node scripts/apk-manifest.mjs dist
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
@@ -66,6 +61,7 @@ jobs:
           path: |
             dist/*.exe
             dist/*.apk
+            dist/pi-remote-latest.json
           retention-days: 7
 
       # 仓库里放了 docs/release-notes/<标签>.md 就用它当说明（中文、按功能分段），
@@ -90,6 +86,7 @@ jobs:
           files: |
             dist/*.exe
             dist/*.apk
+            dist/pi-remote-latest.json
           body_path: ${{ steps.notes.outputs.body }}
           fail_on_unmatched_files: true
 
@@ -100,5 +97,6 @@ jobs:
           files: |
             dist/*.exe
             dist/*.apk
+            dist/pi-remote-latest.json
           generate_release_notes: true
           fail_on_unmatched_files: true

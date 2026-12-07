@@ -26,6 +26,8 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { writeApkManifest } from './apk-manifest.mjs'
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const ANDROID = join(ROOT, 'android')
 const OUT_DIR = join(ROOT, 'dist-android')
@@ -146,6 +148,28 @@ function run(command, args, env) {
   return out
 }
 
+/**
+ * 把 release 包同步到**已装桌面端**的 userData/remote/。
+ *
+ * 为什么：桌面端对外提供手机安装包时优先读这份（见 `src/main/remote/apkStore.ts`），
+ * 所以改完手机端不必重装桌面端，手机「检查更新」就能拿到新包。
+ * 只处 release：debug 包是模拟器调试用的，不该对外分发。
+ */
+function syncToInstalledDesktop(apkFile, meta) {
+  const base =
+    process.platform === 'win32' ? process.env.APPDATA
+      : process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
+        : join(homedir(), '.config')
+  if (!base) return ''
+  const appDir = join(base, 'pi-studio')
+  if (!existsSync(appDir)) return ''
+  const dir = join(appDir, 'remote')
+  mkdirSync(dir, { recursive: true })
+  copyFileSync(apkFile, join(dir, 'pi-studio-remote.apk'))
+  writeFileSync(join(dir, 'pi-studio-remote.apk.json'), `${meta}\n`)
+  return dir
+}
+
 function humanSize(bytes) {
   if (bytes > 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB'
   return Math.round(bytes / 1024) + ' KB'
@@ -207,23 +231,30 @@ async function main() {
   copyFileSync(apk, join(ROOT, 'resources', 'pi-studio-remote.apk'))
 
   // 手机端「检查更新」靠这份元数据：服务端没有 aapt，不解析 apk，只读这里
-  writeFileSync(
-    join(ROOT, 'resources', 'pi-studio-remote.apk.json'),
-    JSON.stringify(
-      {
-        versionName: version.name,
-        versionCode: Number(version.code),
-        size: statSync(target).size,
-        builtAt: Date.now()
-      },
-      null,
-      2
-    ) + '\n'
+  const builtAt = Date.now()
+  const meta = JSON.stringify(
+    {
+      versionName: version.name,
+      versionCode: Number(version.code),
+      size: statSync(target).size,
+      builtAt
+    },
+    null,
+    2
   )
+  writeFileSync(join(ROOT, 'resources', 'pi-studio-remote.apk.json'), `${meta}\n`)
+
+  // 发布清单（桌面端据此单独更新手机安装包）；CI 生成的是同一份，两边共用一个脚本
+  writeApkManifest({ apk: target, outDir: OUT_DIR, versionName: version.name, versionCode: Number(version.code), builtAt })
 
   log(`\n✓ ${target}  (${humanSize(statSync(target).size)})`)
   log('  已同步到 resources/pi-studio-remote.apk，手机浏览器可直接下载安装')
-  if (variant === 'release') verifyApk(target, version)
+  log('  已生成 dist-android/pi-remote-latest.json（发 Release 时一并上传）')
+  if (variant === 'release') {
+    verifyApk(target, version)
+    const dir = syncToInstalledDesktop(target, meta)
+    log(dir ? `  已同步到 ${dir}，已装的桌面端直接就能对外提供这份` : '  （本机没装桌面版，跳过 userData 同步）')
+  }
 
   if (process.argv.includes('--open')) {
     if (process.platform === 'win32') run('explorer.exe', [target], process.env)
