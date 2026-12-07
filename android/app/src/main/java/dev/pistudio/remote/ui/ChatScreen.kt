@@ -328,7 +328,13 @@ private fun MessageRow(message: Msg, projectPath: String, onImage: (String) -> U
         message.isNote && message.text.isBlank() -> Unit
         message.isNote -> NoteBlock(message)
         message.isUser -> UserBubble(message, onImage, onLong)
-        else -> AssistantBlock(message, projectPath, onLong, onImage)
+        else -> {
+            // 只有一步、又没有正文的中间消息：整条不渲染。
+            // 长任务里这种「想一下 + 调一个工具」一条接一条，就是刷屏的主体，
+            // 它们本身没有任何信息量（用户：那些永远只有 1 步，就别显示了）。
+            val noise = message.tools.size <= 1 && message.text.isBlank() && message.images.isEmpty()
+            if (!noise) AssistantBlock(message, projectPath, onLong, onImage)
+        }
     }
 }
 
@@ -372,18 +378,19 @@ private fun AssistantBlock(
             .fillMaxWidth()
             .combinedClickable(onClick = {}, onLongClick = onLong)
     ) {
-        // 一轮里常见的是「想了一下 + 调了几个工具 + 说一句话」。
-        // 时间和 token 呌到摘要同一行里：否则一条消息占两行，
-        // 长任务刷屏刷到止经回复看不见（用户第二次报这个）。
+        // 摘要行只给**真的多步**的过程用（两个工具以上）；单步的不占行，
+        // 收在正文下面那个小小的「思考」上，想看再展开。
         val thinking = message.thinking
         val usage = if (message.input > 0 || message.output > 0) {
             "↑${fmtTokens(message.input)} ↓${fmtTokens(message.output)}" +
                 (if (message.cost > 0) " · ${fmtCost(message.cost)}" else "")
         } else ""
         val meta = listOf(clock(message.timestamp), usage).filter { it.isNotEmpty() }.joinToString(" ")
-        val hasStep = thinking.isNotBlank() || message.tools.isNotEmpty()
-        if (hasStep) {
-            StepRow(thinking, message.tools, key = "m:" + message.id, meta = meta)
+        val multiStep = message.tools.size >= 2
+        val stepKey = "m:" + message.id
+        val open = AppLocals.store.stepOpen[stepKey] ?: false
+        if (multiStep) {
+            StepRow(thinking, message.tools, key = stepKey, meta = meta)
             if (message.text.isNotBlank()) Spacer(Modifier.height(8.dp))
         }
         if (message.text.isNotEmpty()) {
@@ -393,7 +400,11 @@ private fun AssistantBlock(
             Spacer(Modifier.height(6.dp))
             ImageStrip(message.images, onImage)
         }
-        if (!hasStep) Row(
+        if (!multiStep && open && thinking.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            ThinkingBlock(thinking)
+        }
+        if (!multiStep) Row(
             Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp),
@@ -403,6 +414,18 @@ private fun AssistantBlock(
             if (usage.isNotEmpty()) {
                 Spacer(Modifier.width(8.dp))
                 Text(usage, style = Pi.Caption)
+            }
+            if (thinking.isNotBlank()) {
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (open) "收起思考" else "思考",
+                    style = Pi.Caption,
+                    color = Pi.Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { AppLocals.store.stepOpen[stepKey] = !open }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                )
             }
         }
     }
@@ -451,8 +474,8 @@ private fun StepRow(
     // 生成中也一律默认折叠：思考全文一个字一个字刷在手机上，会把止经回复顶出屏幕。
     val expanded = store.stepOpen[key] ?: false
     val parts = ArrayList<String>()
-    // 回复之前只显示一个「思考中」，不报字数（刷屏的那个刷屏）
-    if (live) parts += "思考中" else if (thinking.isNotBlank()) parts += "思考 ${fmtTokens(thinking.length)} 字"
+    // 回复之前只显示一个「正在工作」+ 实时步数，不报思考字数（刷屏的那个刷屏）
+    if (live) parts += "正在工作" else if (thinking.isNotBlank()) parts += "思考 ${fmtTokens(thinking.length)} 字"
     if (tools.isNotEmpty()) parts += "${tools.size} 步"
     Column(
         Modifier
