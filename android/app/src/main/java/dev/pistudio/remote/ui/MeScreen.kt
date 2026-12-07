@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -134,13 +133,8 @@ private fun MeHome() {
                     "浏览项目、读写文本",
                     Icons.Filled.Folder
                 )
-                RowDivider()
-                PermissionRow(
-                    "终端",
-                    store.permissions.terminal,
-                    "手机上不开放命令行",
-                    Icons.Filled.Terminal
-                )
+                // 终端行已删：手机上明确不开放命令行，摆一行「已开放」反而让人误会
+                // （权限字段本身还在 Models.kt，服务端契约不动）
                 Box(
                     Modifier
                         .fillMaxWidth()
