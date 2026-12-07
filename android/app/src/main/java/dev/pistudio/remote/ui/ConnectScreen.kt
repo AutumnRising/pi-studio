@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +48,14 @@ fun ConnectScreen() {
     }
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+
+    // 「改用 http 重试」会改写地址，这里要跟得上，否则输入框还写着 https
+    LaunchedEffect(store.urlRewrite) {
+        if (store.urlRewrite.isNotEmpty()) {
+            url = store.urlRewrite
+            store.urlRewrite = ""
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()

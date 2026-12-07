@@ -89,6 +89,8 @@ class Store(val prefs: Prefs, val api: Api) {
     var libraryLoading by mutableStateOf(false)
     var certPrompt by mutableStateOf<CertPinNeeded?>(null)
     var certUnknown by mutableStateOf<CertUnknown?>(null)
+    /** 让连接页把地址输入框同步成改写后的值（改成 http 后要看得见） */
+    var urlRewrite by mutableStateOf("")
     var unpaired by mutableStateOf(false)
     val toasts = mutableStateListOf<Toast>()
 
@@ -156,9 +158,12 @@ class Store(val prefs: Prefs, val api: Api) {
         tickerJob = null
     }
 
+    private var lastPairCode = ""
+
     fun reconnect(url: String, code: String, onDone: (Boolean) -> Unit) {
         connecting = true
         connectError = ""
+        if (code.isNotBlank()) lastPairCode = code.trim()
         scope.launch {
             val saved = prefs.baseUrl
             prefs.baseUrl = url
@@ -166,6 +171,7 @@ class Store(val prefs: Prefs, val api: Api) {
                 withContext(Dispatchers.IO) { api.pair(code) }
                 prefs.paired = true
                 unpaired = false
+                lastPairCode = ""
                 connected = true
                 prefs.lastPaneId = ""
                 start()
@@ -855,15 +861,27 @@ class Store(val prefs: Prefs, val api: Api) {
         }
     }
 
+    /**
+     * 「改用 http 重试」。
+     *
+     * 之前只处理了「已配对、重连时撞上 TLS」这一种：`if (prefs.paired) start()`。
+     * 但这个弹窗**绝大多数时候出现在第一次配对**（用户手填了 https，免费 frp 其实是 TCP 明文），
+     * 那时 paired 还是 false，点完只把弹窗关掉，什么都没发生——表现就是「进不去」。
+     * 现在：改写地址（保留端口与路径）→ 同步回输入框 → 用刚才那串配对码直接再试一次。
+     */
     fun retryWithHttp() {
         val url = prefs.baseUrl
-        val host = url.substringAfter("://").substringBefore("/")
-        if (host.isNotEmpty() && url.startsWith("https://")) {
-            prefs.baseUrl = "http://$host"
-            certUnknown = null
-            if (prefs.paired) start()
+        certUnknown = null
+        if (!url.startsWith("https://")) return
+        val next = "http://" + url.removePrefix("https://")
+        prefs.baseUrl = next
+        urlRewrite = next
+        if (prefs.paired) {
+            start()
+        } else if (lastPairCode.isNotBlank()) {
+            reconnect(next, lastPairCode) { }
         } else {
-            certUnknown = null
+            toast("地址已改成 http，把配对码再填一次")
         }
     }
 }
