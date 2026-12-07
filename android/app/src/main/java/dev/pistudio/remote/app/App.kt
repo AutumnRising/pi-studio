@@ -4,12 +4,20 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import dev.pistudio.remote.net.Api
 import dev.pistudio.remote.net.Prefs
 import dev.pistudio.remote.ui.ChatScreen
+import dev.pistudio.remote.ui.ChatsHome
 import dev.pistudio.remote.ui.ChatsScreen
 import dev.pistudio.remote.ui.ConnectScreen
 import dev.pistudio.remote.ui.DirPickerScreen
@@ -49,58 +57,79 @@ object AppLocals {
 @Composable
 fun AppRoot() {
     val store = AppLocals.store
+    // 会话列表放侧边栏：对话页就是主页，左上角汉堡键把它拉出来
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
     PiTheme {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Pi.Bg)
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            drawerContent = {
+                ModalDrawerSheet(modifier = Modifier.fillMaxWidth(0.86f), drawerContainerColor = Pi.Bg) {
+                    ChatsScreen(onPick = { scope.launch { drawer.close() } })
+                }
+            }
         ) {
-            val chatPaneId = store.chatPaneId
-            val dirPicker = store.dirPicker
-            // 二级页（用量/技能/设置/编辑器）不该再看到底部 tab，返回键也应当一层层退
-            val detail = store.mePage.isNotEmpty() || store.fileContent != null
-            BackHandler(
-                enabled = dirPicker || chatPaneId != null || detail
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Pi.Bg)
             ) {
-                when {
-                    dirPicker -> store.dirPicker = false
-                    chatPaneId != null -> store.closeChat()
-                    store.fileContent != null -> store.closeFile()
-                    else -> store.mePage = ""
-                }
-            }
-            when {
-                !store.connected -> ConnectScreen()
-                dirPicker -> DirPickerScreen()
-                chatPaneId != null -> ChatScreen(chatPaneId)
-                else -> androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
-                    androidx.compose.foundation.layout.Box(Modifier.weight(1f)) {
-                        when (store.tab) {
-                            "files" -> FilesScreen()
-                            "me" -> MeScreen()
-                            else -> ChatsScreen()
-                        }
+                val chatPaneId = store.chatPaneId
+                val dirPicker = store.dirPicker
+                // 二级页（用量/技能/设置/编辑器）不该再看到底部 tab，返回键也应当一层层退
+                val detail = store.mePage.isNotEmpty() || store.fileContent != null
+                BackHandler(
+                    enabled = drawer.isOpen || dirPicker || detail
+                ) {
+                    when {
+                        drawer.isOpen -> scope.launch { drawer.close() }
+                        dirPicker -> store.dirPicker = false
+                        store.fileContent != null -> store.closeFile()
+                        else -> store.mePage = ""
                     }
-                    if (!detail) PiBottomBar(store.tab) { store.tab = it }
                 }
-            }
+                when {
+                    !store.connected -> ConnectScreen()
+                    dirPicker -> DirPickerScreen()
+                    else -> androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
+                        androidx.compose.foundation.layout.Box(Modifier.weight(1f)) {
+                            when (store.tab) {
+                                "files" -> FilesScreen()
+                                "me" -> MeScreen()
+                                // 对话页不再沉到屏幕最底：底下留着底部页签，可以随时切走
+                                else -> if (chatPaneId != null) {
+                                    ChatScreen(chatPaneId, onOpenDrawer = { scope.launch { drawer.open() } })
+                                } else {
+                                    ChatsHome(onOpenDrawer = { scope.launch { drawer.open() } })
+                                }
+                            }
+                        }
+                        if (!detail) PiBottomBar(store.tab) { store.tab = it }
+                    }
+                }
 
-            ToastHost(store.toasts)
-            CertDialogs(store)
-            if (store.newChatPicker) {
-                dev.pistudio.remote.ui.NewChatSheet(
-                    projects = store.library.projects,
-                    onProject = { id ->
-                        store.newChatPicker = false
-                        store.newSession(id)
-                    },
-                    onBindFolder = {
-                        store.newChatPicker = false
-                        store.dirPicker = true
-                    },
-                    onDismiss = { store.newChatPicker = false }
-                )
+                ToastHost(store.toasts)
             }
+        }
+
+        CertDialogs(store)
+        if (store.newChatPicker) {
+            dev.pistudio.remote.ui.NewChatSheet(
+                projects = store.library.projects,
+                onProject = { id ->
+                    store.newChatPicker = false
+                    store.newSession(id)
+                    // 新建完就是要直接开始聊，侧边栏留着会把对话页盖住
+                    scope.launch { drawer.close() }
+                },
+                onBindFolder = {
+                    store.newChatPicker = false
+                    store.dirPicker = true
+                    scope.launch { drawer.close() }
+                },
+                onDismiss = { store.newChatPicker = false }
+            )
+        }
             store.renameTarget?.let { target ->
                 dev.pistudio.remote.ui.InputDialog(
                     title = "重命名会话",
@@ -130,7 +159,6 @@ fun AppRoot() {
                     onDismiss = { store.deleteTarget = null }
                 )
             }
-        }
     }
 }
 

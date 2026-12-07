@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -52,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -72,6 +75,8 @@ fun PiTopBar(
     title: String,
     subtitle: String = "",
     onBack: (() -> Unit)? = null,
+    /** 传 `Icons.Filled.Menu` 就是把返回键换成「开侧边栏」（对话页的会话列表在抽屉里） */
+    backIcon: ImageVector? = null,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     Column(
@@ -88,7 +93,11 @@ fun PiTopBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (onBack != null) {
-                IconText(Icons.AutoMirrored.Filled.ArrowBack, "返回", onBack)
+                IconText(
+                    backIcon ?: Icons.AutoMirrored.Filled.ArrowBack,
+                    if (backIcon != null) "会话列表" else "返回",
+                    onBack
+                )
             } else {
                 Spacer(Modifier.width(12.dp))
             }
@@ -345,11 +354,16 @@ fun Field(
     placeholder: String = "",
     singleLine: Boolean = true,
     maxLines: Int = 1,
+    minLines: Int = 1,
     imeAction: ImeAction = ImeAction.Next,
     onDone: () -> Unit = {},
     keyboardType: androidx.compose.ui.text.input.KeyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
     /** 改名这类「替换原有名字」的输入框：预填内容整段选中，直接打字就是覆盖 */
     selectAll: Boolean = false,
+    /** 内边距：对话输入框要比普通表单矮一截，展开时再撑高 */
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 13.dp),
+    /** 对话输入框靠这个决定「展开不展开」（模型与思考等级只在聚焦时显示） */
+    onFocusChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // BasicTextField 给 String 时光标固定在 0，预填内容会被「插到前面」而不是接着写
@@ -367,6 +381,7 @@ fun Field(
         },
         singleLine = singleLine,
         maxLines = maxLines,
+        minLines = minLines,
         textStyle = Pi.Body.copy(color = Pi.Text),
         cursorBrush = SolidColor(Pi.Accent),
         keyboardOptions = KeyboardOptions(imeAction = imeAction, keyboardType = keyboardType),
@@ -375,7 +390,8 @@ fun Field(
             .fillMaxWidth()
             .clip(Pi.FieldShape)
             .background(Pi.Fill)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
+            .onFocusEvent { onFocusChange(it.hasFocus) }
+            .padding(contentPadding),
         decorationBox = { inner ->
             Box {
                 if (value.isEmpty()) Text(placeholder, style = Pi.Body, color = Pi.Text3)

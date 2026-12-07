@@ -43,11 +43,13 @@ import dev.pistudio.remote.net.ProjectInfo
 import dev.pistudio.remote.net.SessionInfo
 
 /**
- * 对话页（第一个 tab）：电脑上打开着的对话 + 按项目分组的历史会话。
+ * 会话列表（侧边栏）：电脑上打开着的对话 + 按项目分组的历史会话。
  * 长按任意一条出动作面板：改名 / 在电脑上关窗 / 删除记录。
+ *
+ * 3.1 起从第一个页签挪进抽屉，`onPick` 用来在选中会话后把抽屉收起。
  */
 @Composable
-fun ChatsScreen() {
+fun ChatsScreen(onPick: () -> Unit = {}) {
     val store = AppLocals.store
     var query by remember { mutableStateOf("") }
     // 默认只展开最近使用的那个项目；其余点开再看
@@ -102,7 +104,10 @@ fun ChatsScreen() {
                         openPanes.forEachIndexed { index, pane ->
                             PaneRow(
                                 pane = pane,
-                                onClick = { store.enterChat(pane.id) },
+                                onClick = {
+                                    store.enterChat(pane.id)
+                                    onPick()
+                                },
                                 onLong = { sheet = paneMenu(store, pane) }
                             )
                             if (index < openPanes.lastIndex) RowDivider()
@@ -153,6 +158,7 @@ fun ChatsScreen() {
                                     session = session,
                                     onClick = {
                                         store.openSession(session.file, session.cwd, session.title)
+                                        onPick()
                                     },
                                     onLong = {
                                         sheet = sessionMenu(store, session, openPanes)
@@ -171,6 +177,37 @@ fun ChatsScreen() {
 
     sheet?.let { (title, items) ->
         ActionSheet(title, items) { sheet = null }
+    }
+}
+
+/**
+ * 对话页签在「还没打开任何会话」时的主页。
+ * 会话列表在侧边栏，所以这里只给两个入口，不放第二份列表（同屏两份列表会让人分不清在哪）。
+ */
+@Composable
+fun ChatsHome(onOpenDrawer: () -> Unit) {
+    val store = AppLocals.store
+    Column(Modifier.fillMaxSize()) {
+        PiTopBar(
+            title = "对话",
+            subtitle = if (store.offline) "连不上电脑，显示的是上次的内容" else AppLocals.prefs.deviceLabel,
+            actions = {
+                RefreshButton {
+                    store.refreshState()
+                    store.refreshLibrary()
+                }
+                AddButton { store.newChatPicker = true }
+            }
+        )
+        Box(Modifier.fillMaxSize().padding(horizontal = Pi.PagePad), contentAlignment = Alignment.Center) {
+            EmptyState(
+                icon = Icons.Filled.ChatBubbleOutline,
+                title = "还没打开会话",
+                hint = "从左上角的菜单挑一个会话，或者新建一个对话。",
+                action = "打开会话列表",
+                onAction = onOpenDrawer
+            )
+        }
     }
 }
 

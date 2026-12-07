@@ -16,6 +16,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,8 +41,10 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -55,13 +58,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
 import dev.pistudio.remote.app.AppLocals
@@ -81,7 +89,7 @@ data class ImagePick(val base64: String, val mime: String, val uri: Uri, val byt
  * 打断再发 = 带 interrupt:true（先 abort 再发）。主按钮在生成中始终是「停止」。
  */
 @Composable
-fun ChatScreen(paneId: String) {
+fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
     val store = AppLocals.store
     val context = LocalContext.current
     val chat = store.chat(paneId)
@@ -102,12 +110,30 @@ fun ChatScreen(paneId: String) {
         store.loadModels(paneId)
     }
     LaunchedEffect(input) { AppLocals.prefs.setDraft(paneId, input) }
-    LaunchedEffect(listState) {
-        // 只看「用户真的滚完了一下」。跟着 canScrollBackward 一起监听的话，
-        // 键盘弹起把视口挤窄也会被判成「在往上翻」，发完消息就不跟到底了。
-        snapshotFlow { listState.isScrollInProgress }.collect { moving ->
-            if (!moving) follow = !listState.canScrollBackward
+    // 「翻离最新」只算**用户自己拖**。
+    // 不能直接监听 canScrollBackward：流式回复长过一屏时没人碰它也会从 false 变 true
+    // （顶部那一截滚得到），自动跟随就会在半程被关掉、pill 乱弹。
+    // 也不能看 isScrollInProgress：那是一次性瞬时值，snapshotFlow 合并采样会整帧漏掉（实测）。
+    // nestedScroll 的 onPreScroll / onPostFling 只在手指真的动了时回调，判一次就够。
+    val followScroll = remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) follow = !listState.canScrollBackward
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                // 惯性滑行结束再判一次：停在最新端就重新跟上
+                follow = !listState.canScrollBackward
+                return Velocity.Zero
+            }
         }
+    }
+
+    LaunchedEffect(follow, chat.messages.size, chat.live.text.length, chat.live.tools.size) {
+        // 停在最新一条 → 新消息与流式文字都把页面顶上去；在翻历史就别推他。
+        // 正在滚的时候别抢，否则用户往上翻会被拽回去。
+        if (follow && !listState.isScrollInProgress) listState.scrollToItem(0)
     }
 
     val picker = rememberLauncherForActivityResult(
@@ -131,7 +157,6 @@ fun ChatScreen(paneId: String) {
     }
 
     val streaming = chat.live.streaming || (pane?.streaming ?: false)
-    val busy = streaming || chat.aborting
 
     Column(
         Modifier
@@ -143,56 +168,16 @@ fun ChatScreen(paneId: String) {
             subtitle = listOf(pane?.projectName ?: "", relTime(pane?.updatedAt ?: 0))
                 .filter { it.isNotEmpty() }
                 .joinToString(" · "),
-            onBack = { store.closeChat() },
+            // 左上角是会话列表（侧边栏），不是返回：对话页本身是第一个页签
+            onBack = onOpenDrawer,
+            backIcon = Icons.Filled.Menu,
             actions = {
+                AddButton { store.newChatPicker = true }
                 IconText(Icons.Filled.MoreVert, "更多", onClick = {
                     sheet = chatMenu(store, paneId, pane?.sessionFile ?: "")
                 })
             }
         )
-
-        // 模型 / 思考等级 / 状态
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = Pi.PagePad)
-                .padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Chip(
-                text = chat.model.substringAfterLast('/').ifEmpty { "模型" },
-                onClick = {
-                    showModels = true
-                    store.loadModels(paneId)
-                }
-            )
-            if (chat.levels.isNotEmpty()) {
-                Chip(
-                    text = "思考 " + thinkingLabel(chat.thinking),
-                    onClick = {
-                        showLevels = true
-                        store.loadModels(paneId)
-                    }
-                )
-            }
-            if (busy) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(
-                        color = Pi.Accent,
-                        strokeWidth = 1.6.dp,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (chat.aborting) "正在停止" else "生成中",
-                        style = Pi.Caption,
-                        color = Pi.Accent
-                    )
-                }
-            }
-        }
 
         // 反向列表：最新消息锚在底部，生成中的文字往上长，
         // 这样进会话天然停在最新一条，流式输出也不会把阅读位置顶走。
@@ -201,12 +186,13 @@ fun ChatScreen(paneId: String) {
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .nestedScroll(followScroll)
                 .padding(horizontal = Pi.PagePad),
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (chat.live.text.isNotEmpty() || chat.live.thinking.isNotEmpty() || chat.live.tools.isNotEmpty()) {
-                item(key = "live") { StreamingBlock(chat.live, projectPath) }
+                item(key = "live") { StreamingBlock(chat.live, projectPath, paneId) }
             }
             items(chat.messages.asReversed(), key = { it.id + it.timestamp }) { message ->
                 MessageRow(
@@ -222,9 +208,10 @@ fun ChatScreen(paneId: String) {
         }
 
         if (!follow) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            // 居中放在输入框上方：右下角那个位置拇指够不着，还会被键盘挡住
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    "↓ 最新",
+                    "↓ 最新消息",
                     style = Pi.Caption,
                     color = Pi.Accent,
                     modifier = Modifier
@@ -252,6 +239,17 @@ fun ChatScreen(paneId: String) {
             streaming = streaming,
             sending = chat.sending,
             aborting = chat.aborting,
+            model = chat.model.substringAfterLast('/'),
+            thinking = "思考 " + thinkingLabel(chat.thinking),
+            hasLevels = chat.levels.isNotEmpty(),
+            onPickModel = {
+                showModels = true
+                store.loadModels(paneId)
+            },
+            onPickThinking = {
+                showLevels = true
+                store.loadModels(paneId)
+            },
             onSend = { mode ->
                 if (picks.isEmpty() && input.isBlank()) return@Composer
                 val images = picks.map { it.base64 to it.mime }
@@ -362,7 +360,7 @@ private fun AssistantBlock(
         // 前两件压成一行可展开的摘要，否则整屏都是灰块，读不动正题。
         val thinking = message.thinking
         if (thinking.isNotBlank() || message.tools.isNotEmpty()) {
-            StepRow(thinking, message.tools)
+            StepRow(thinking, message.tools, key = "m:" + message.id)
             if (message.text.isNotBlank()) Spacer(Modifier.height(8.dp))
         }
         if (message.text.isNotEmpty()) {
@@ -421,8 +419,16 @@ private fun NoteBlock(message: Msg) {
 
 /** 「思考 1.1k 字 · 3 步」一行；点开看思考正文与工具明细 */
 @Composable
-private fun StepRow(thinking: String, tools: List<dev.pistudio.remote.net.ToolRef>) {
-    var expanded by remember(thinking.length, tools.size) { mutableStateOf(false) }
+private fun StepRow(
+    thinking: String,
+    tools: List<dev.pistudio.remote.net.ToolRef>,
+    key: String,
+    streaming: Boolean = false
+) {
+    val store = AppLocals.store
+    // 展开状态存 Store：流式期间 thinking.length 每帧都在变，以前 remember(length)
+    // 会把用户刚点开的思考正文重新折叠掉——就是「看思考时老是自己关」的根因。
+    val expanded = store.stepOpen[key] ?: streaming
     val parts = ArrayList<String>()
     if (thinking.isNotBlank()) parts += "思考 ${fmtTokens(thinking.length)} 字"
     if (tools.isNotEmpty()) parts += "${tools.size} 步"
@@ -431,7 +437,7 @@ private fun StepRow(thinking: String, tools: List<dev.pistudio.remote.net.ToolRe
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (expanded) Pi.BgSoft else Color.Transparent)
-            .clickable { expanded = !expanded }
+            .clickable { store.stepOpen[key] = !expanded }
             .padding(vertical = if (expanded) 11.dp else 0.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -458,7 +464,8 @@ private fun StepRow(thinking: String, tools: List<dev.pistudio.remote.net.ToolRe
 
 @Composable
 private fun ThinkingBlock(thinking: String) {
-    var expanded by remember(thinking.length) { mutableStateOf(false) }
+    // 同上：不能按长度 remember，否则内容一变就把用户展开的收回去
+    var expanded by remember("tb${thinking.hashCode()}") { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxWidth()
@@ -510,10 +517,11 @@ private fun ToolChips(tools: List<dev.pistudio.remote.net.ToolRef>) {
 }
 
 @Composable
-private fun StreamingBlock(live: dev.pistudio.remote.net.LiveState, projectPath: String) {
+private fun StreamingBlock(live: dev.pistudio.remote.net.LiveState, projectPath: String, paneId: String) {
     Column(Modifier.fillMaxWidth()) {
         if (live.thinking.isNotBlank() || live.tools.isNotEmpty()) {
-            StepRow(live.thinking, live.tools)
+            // 生成中的思考默认摊开，让人边生成边读
+            StepRow(live.thinking, live.tools, key = "live:$paneId", streaming = true)
             Spacer(Modifier.height(6.dp))
         }
         if (live.text.isNotEmpty()) {
@@ -562,10 +570,21 @@ private fun Composer(
     streaming: Boolean,
     sending: Boolean,
     aborting: Boolean,
+    model: String,
+    thinking: String,
+    hasLevels: Boolean,
+    onPickModel: () -> Unit,
+    onPickThinking: () -> Unit,
     onSend: (String) -> Unit,
     onStop: () -> Unit
 ) {
     val hasContent = input.isNotBlank() || picks.isNotEmpty()
+    var focused by remember { mutableStateOf(false) }
+    // 平时就是一条矮胶囊（图3）；点进去 / 有内容 / 正在生成才展开成
+    // 「输入框 + 模型与思考等级」（图1）。生成中一定要看得见模型和停止键，
+    // 所以 streaming 也算展开。
+    val expanded = focused || hasContent || streaming
+
     Column(
         Modifier
             .fillMaxWidth()
@@ -645,59 +664,94 @@ private fun Composer(
             }
         }
 
-        Row(
+        Column(
             Modifier
                 .fillMaxWidth()
                 .clip(Pi.FieldShape)
                 .background(Pi.Fill)
-                .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.Bottom
         ) {
-            IconText(Icons.Filled.Image, "添加图片", onPickImages, tint = Pi.Text2)
-            Box(Modifier.weight(1f)) {
-                Field(
-                    value = input,
-                    onValueChange = onInput,
-                    placeholder = if (streaming) "补充一句（排队或打断）" else "发消息…",
-                    singleLine = false,
-                    maxLines = 5,
-                    modifier = Modifier
-                        .heightIn(max = 120.dp)
-                        .background(Color.Transparent)
-                )
-            }
-            Box(
+            Row(
                 Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            streaming -> Pi.Danger
-                            hasContent && !sending -> Pi.Accent
-                            else -> Pi.LineStrong
-                        }
-                    )
-                    .clickable(enabled = streaming || (hasContent && !sending)) {
-                        if (streaming) onStop() else onSend("direct")
-                    },
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.Bottom
             ) {
-                if (sending) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                } else if (streaming) {
-                    Icon(
-                        Icons.Filled.Stop,
-                        if (aborting) "停止中" else "停止",
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
+                IconText(Icons.Filled.Image, "添加图片", onPickImages, tint = Pi.Text2)
+                Box(Modifier.weight(1f)) {
+                    Field(
+                        value = input,
+                        onValueChange = onInput,
+                        placeholder = if (streaming) "补充一句（排队或打断）" else "发消息…",
+                        singleLine = false,
+                        minLines = if (expanded) 2 else 1,
+                        maxLines = if (expanded) 8 else 1,
+                        contentPadding = PaddingValues(
+                            horizontal = 6.dp,
+                            vertical = if (expanded) 8.dp else 12.dp
+                        ),
+                        onFocusChange = { focused = it },
+                        modifier = Modifier.background(Color.Transparent)
                     )
-                } else {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowForward,
-                        "发送",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
+                }
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                streaming -> Pi.Danger
+                                hasContent && !sending -> Pi.Accent
+                                else -> Pi.LineStrong
+                            }
+                        )
+                        .clickable(enabled = streaming || (hasContent && !sending)) {
+                            if (streaming) onStop() else onSend("direct")
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (sending) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    } else if (streaming) {
+                        Icon(Icons.Filled.Stop, "停止", tint = Color.White, modifier = Modifier.size(17.dp))
+                    } else {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowForward,
+                            "发送",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            // 模型与思考等级收在输入框里，只在展开时占一行
+            if (expanded) {
+                HorizontalDivider(thickness = 0.5.dp, color = Pi.Line)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Chip(text = model.ifEmpty { "模型" }, onClick = onPickModel)
+                    if (hasLevels) Chip(text = thinking, onClick = onPickThinking)
+                    if (streaming) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                color = Pi.Accent,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (aborting) "正在停止" else "生成中",
+                                style = Pi.Caption,
+                                color = Pi.Accent
+                            )
+                        }
+                    }
                 }
             }
         }

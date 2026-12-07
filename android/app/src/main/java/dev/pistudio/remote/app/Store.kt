@@ -121,6 +121,14 @@ class Store(val prefs: Prefs, val api: Api) {
     var usage by mutableStateOf<Usage?>(null)
     var update by mutableStateOf<UpdateInfo?>(null)
     var updateChecking by mutableStateOf(false)
+
+    /**
+     * 用户手动展开的「思考 / 工具」行（key = paneId 或 paneId+消息 id）。
+     *
+     * 为什么存这里而不是 `remember(thinking.length)`：流式期间长度每帧都在变，
+     * key 一变就把展开状态冲掉——用户正读着呢，窗口自己关了。
+     */
+    val stepOpen = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
     var dirListing by mutableStateOf<DirListing?>(null)
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + kotlinx.coroutines.SupervisorJob())
