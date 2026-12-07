@@ -120,6 +120,7 @@ class Store(val prefs: Prefs, val api: Api) {
     var capabilities by mutableStateOf<Capabilities?>(null)
     var usage by mutableStateOf<Usage?>(null)
     var update by mutableStateOf<UpdateInfo?>(null)
+    var updateChecking by mutableStateOf(false)
     var dirListing by mutableStateOf<DirListing?>(null)
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + kotlinx.coroutines.SupervisorJob())
@@ -697,12 +698,44 @@ class Store(val prefs: Prefs, val api: Api) {
         }
     }
 
-    fun checkUpdate(versionCode: Int) {
+    /**
+     * 检查更新。
+     *
+     * `announce = true` 才是用户主动点的：不管结果如何都给一句话，发现新版直接回调
+     * `onNewVersion`（Store 拿不到 Context，开下载由界面做）。进「我的」页那次静默刷新
+     * 不能弹 toast，否则一打开页面就连环弹。
+     *
+     * 以前点完只是把 `update` 换掉：没新版时界面一个字的反馈都没有，用户以为按钮坏了。
+     */
+    fun checkUpdate(
+        versionCode: Int,
+        versionName: String = "",
+        announce: Boolean = false,
+        onNewVersion: ((UpdateInfo) -> Unit)? = null
+    ) {
+        if (updateChecking) return
+        updateChecking = true
         scope.launch {
             try {
-                update = withContext(Dispatchers.IO) { api.update(versionCode) }
+                val info = withContext(Dispatchers.IO) { api.update(versionCode) }
+                update = info
+                if (!announce) return@launch
+                when {
+                    info.hasUpdate -> {
+                        toast("发现新版 ${info.apkName.ifEmpty { "新版" }}，开始下载")
+                        onNewVersion?.invoke(info)
+                    }
+
+                    info.apkCode <= 0 -> toast("电脑上还没有手机安装包")
+                    info.apkCode < versionCode ->
+                        toast("电脑上那份是 ${info.apkName}，比本机还旧；先在电脑上更新安装包")
+
+                    else -> toast("当前已是最新版（App ${versionName.ifEmpty { versionCode.toString() }}）")
+                }
             } catch (e: Exception) {
                 surface(e)
+            } finally {
+                updateChecking = false
             }
         }
     }

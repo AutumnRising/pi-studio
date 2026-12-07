@@ -183,11 +183,20 @@ private fun MeHome() {
                     title = "检查更新",
                     subtitle = "App ${AppLocals.versionName} · 电脑端 ${info?.desktop?.ifEmpty { "—" } ?: "…"}" +
                         (if (info?.apkName?.isNotEmpty() == true) " · 安装包 ${info.apkName}" else ""),
-                    detail = if (info?.hasUpdate == true) "有新版" else "",
+                    detail = when {
+                        store.updateChecking -> "检查中…"
+                        info?.hasUpdate == true -> "有新版"
+                        else -> ""
+                    },
                     leading = {
                         Icon(Icons.Filled.SystemUpdate, null, tint = Pi.Text3, modifier = Modifier.size(19.dp))
                     },
-                    onClick = { store.checkUpdate(AppLocals.versionCode) }
+                    onClick = {
+                        // 发现新版直接开始下载；没新版 Store 会弹一句「当前已是最新版」
+                        store.checkUpdate(AppLocals.versionCode, AppLocals.versionName, announce = true) { _ ->
+                            openUrl(context, AppLocals.prefs.baseUrl + "/app.apk")
+                        }
+                    }
                 )
                 if (info?.hasUpdate == true) {
                     RowDivider()
