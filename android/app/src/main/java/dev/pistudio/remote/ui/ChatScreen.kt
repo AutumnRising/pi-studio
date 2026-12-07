@@ -197,6 +197,8 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
 
         // 反向列表：最新消息锚在底部，生成中的文字往上长，
         // 这样进会话天然停在最新一条，流式输出也不会把阅读位置顶走。
+        // 列表项要先在外面算好：LazyColumn 的内容 lambda 不是 @Composable 上下文，remember 不能写在里面
+        val rows = remember(chat.messages, chat.live) { buildChatItems(chat.messages, chat.live) }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -207,16 +209,19 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (chat.live.text.isNotEmpty() || chat.live.thinking.isNotEmpty() || chat.live.tools.isNotEmpty()) {
-                item(key = "live") { StreamingBlock(chat.live, projectPath, paneId) }
-            }
-            items(chat.messages.asReversed(), key = { it.id + it.timestamp }) { message ->
-                MessageRow(
-                    message = message,
-                    projectPath = projectPath,
-                    onImage = { viewer = it },
-                    onLong = { sheet = messageMenu(store, context, paneId, pane?.sessionFile ?: "", message) }
-                )
+            items(rows, key = { it.key }) { row ->
+                when (row) {
+                    is ChatItem.Single -> MessageRow(
+                        message = row.msg,
+                        projectPath = projectPath,
+                        onImage = { viewer = it },
+                        onLong = { sheet = messageMenu(store, context, paneId, pane?.sessionFile ?: "", row.msg) }
+                    )
+
+                    is ChatItem.Turn -> TurnBlock(row.steps, row.live, paneId)
+                    is ChatItem.Live -> LiveHeader(row.live, paneId)
+                    is ChatItem.Stream -> MarkdownBody(row.text + " ▍", projectPath)
+                }
             }
             if (chat.loading && chat.messages.isEmpty()) {
                 item(key = "loading") { LoadingBlock() }
@@ -566,24 +571,219 @@ private fun ToolChips(tools: List<dev.pistudio.remote.net.ToolRef>) {
     }
 }
 
-@Composable
-private fun StreamingBlock(live: dev.pistudio.remote.net.LiveState, projectPath: String, paneId: String) {
-    val store = AppLocals.store
-    // 正文一开始输出就把思考行收回去：用户要看的是回复，别被刚展开的思考占着位置
-    LaunchedEffect(live.text.isNotEmpty()) {
-        if (live.text.isNotEmpty()) store.stepOpen.remove("live:$paneId")
+// ———— 一轮 = 一个折叠块 ————
+
+/** 列表里的一行：一条消息 / 一轮（多条中间步骤合并）/ 生成中的头部 / 正在流的正文 */
+private sealed class ChatItem {
+    abstract val key: String
+
+    class Single(val msg: Msg) : ChatItem() {
+        override val key get() = "m:" + msg.id + msg.timestamp
     }
+
+    class Turn(val steps: List<Msg>, val live: dev.pistudio.remote.net.LiveState?) : ChatItem() {
+        // key 用第一条步骤的 id：本轮还在长（步骤在涨）时 key 不能变，否则整项重建、列表会跳
+        override val key get() = "t:" + steps.first().id
+    }
+
+    class Live(val live: dev.pistudio.remote.net.LiveState) : ChatItem() {
+        override val key get() = "live"
+    }
+
+    class Stream(val text: String) : ChatItem() {
+        override val key get() = "stream"
+    }
+}
+
+/** 这条消息是不是「中间步骤」：没有正文也没有图，只有思考与工具 */
+private fun isStepMessage(m: Msg): Boolean =
+    !m.isUser && !m.isNote && m.text.isBlank() && m.images.isEmpty()
+
+/**
+ * 把消息列表压成列表项，**从最新到最旧**（LazyColumn 是 reverseLayout）。
+ * 连续的中间步骤 = 一轮，合并成一个折叠块——这才是「刷屏」的正解：
+ * 一轮里几十条「想一下 + 调一个工具」在手机上就该是一行，展开才看每一步。
+ */
+private fun buildChatItems(
+    msgs: List<Msg>,
+    live: dev.pistudio.remote.net.LiveState
+): List<ChatItem> {
+    val groups = ArrayList<ChatItem>()
+    val run = ArrayList<Msg>()
+    fun flush() {
+        if (run.isEmpty()) return
+        groups += ChatItem.Turn(run.toList(), null)
+        run.clear()
+    }
+    for (m in msgs) {
+        if (isStepMessage(m)) {
+            run += m
+        } else {
+            flush()
+            groups += ChatItem.Single(m)
+        }
+    }
+    flush()
+
+    val out = ArrayList<ChatItem>()
+    val liveOn = live.text.isNotEmpty() || live.thinking.isNotBlank() ||
+        live.tools.isNotEmpty() || live.streaming
+    if (liveOn) {
+        // 正文是本轮最新的东西，排在最底下（reverseLayout 的 index 0 侧）
+        if (live.text.isNotEmpty()) out += ChatItem.Stream(live.text)
+        val last = groups.lastOrNull()
+        if (last is ChatItem.Turn) {
+            // 生成中的这一步并进本轮头部，不另起一行（否则会出现两个「正在工作」）
+            groups[groups.size - 1] = ChatItem.Turn(last.steps, live)
+        } else if (live.thinking.isNotBlank() || live.tools.isNotEmpty() || live.streaming) {
+            out += ChatItem.Live(live)
+        }
+    }
+    for (g in groups.asReversed()) out += g
+    return out
+}
+
+/** 折叠时只有一行状态；展开是每一步；再点开某一步才看到那一步的思考正文 */
+@Composable
+private fun TurnBlock(steps: List<Msg>, live: dev.pistudio.remote.net.LiveState?, paneId: String) {
+    val store = AppLocals.store
+    val key = "t:" + steps.first().id
+    val open = store.stepOpen[key] ?: false
+    val working = live != null &&
+        (live.streaming || live.thinking.isNotBlank() || live.tools.isNotEmpty())
+    // 正文一开始输出就把刚展开的思考收回去：用户要看的是回复
+    LaunchedEffect(live?.text?.isNotEmpty()) {
+        if (live != null && live.text.isNotEmpty()) store.stepOpen.remove("live:$paneId")
+    }
+    var stepCount = 0
+    var cost = 0.0
+    for (s in steps) {
+        stepCount += if (s.tools.isEmpty()) 1 else s.tools.size
+        cost += s.cost
+    }
+    stepCount += live?.tools?.size ?: 0
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (open) Pi.BgSoft else Color.Transparent)
+                .clickable { store.stepOpen[key] = !open }
+                .padding(vertical = if (open) 10.dp else 0.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(if (open) "▾" else "▸", style = Pi.Small, color = Pi.Text3)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                (if (working) "正在工作" else "已完成") + " · $stepCount 步",
+                style = Pi.Small,
+                color = if (working) Pi.Accent else Pi.Text2
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                listOf(
+                    clock(steps.last().timestamp),
+                    if (cost > 0.0) "⬦ ${fmtCost(cost)}" else ""
+                ).filter { it.isNotEmpty() }.joinToString(" "),
+                style = Pi.Caption,
+                color = Pi.Text3,
+                maxLines = 1
+            )
+        }
+        if (open) {
+            Spacer(Modifier.height(4.dp))
+            steps.forEach { StepDetail(it) }
+            if (working && live != null) LiveStepDetail(live, paneId)
+        }
+    }
+}
+
+/** 展开后的一小步：`▸ 深度思考`（点开才是思考正文）+ 这步调了哪些工具 */
+@Composable
+private fun StepDetail(msg: Msg) {
+    val store = AppLocals.store
+    val key = "s:" + msg.id
+    val open = store.stepOpen[key] ?: false
+    Column(Modifier.fillMaxWidth().padding(start = 6.dp)) {
+        if (msg.thinking.isNotBlank()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { store.stepOpen[key] = !open }
+                    .padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(if (open) "▾" else "▸", style = Pi.Small, color = Pi.Text3)
+                Spacer(Modifier.width(6.dp))
+                Text("深度思考", style = Pi.Small, color = Pi.Text2)
+            }
+            if (open) {
+                Spacer(Modifier.height(4.dp))
+                ThinkingBlock(msg.thinking)
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+        msg.tools.forEach { tool ->
+            Text(
+                "执行命令 · ${tool.name}",
+                style = Pi.Small,
+                color = Pi.Text3,
+                modifier = Modifier.padding(vertical = 6.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveStepDetail(live: dev.pistudio.remote.net.LiveState, paneId: String) {
+    val store = AppLocals.store
+    val key = "live:$paneId"
+    val open = store.stepOpen[key] ?: false
+    Column(Modifier.fillMaxWidth().padding(start = 6.dp)) {
+        if (live.thinking.isNotBlank()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { store.stepOpen[key] = !open }
+                    .padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(if (open) "▾" else "▸", style = Pi.Small, color = Pi.Text3)
+                Spacer(Modifier.width(6.dp))
+                Text("深度思考", style = Pi.Small, color = Pi.Text2)
+            }
+            if (open) {
+                Spacer(Modifier.height(4.dp))
+                ThinkingBlock(live.thinking)
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+        live.tools.forEach { tool ->
+            Text(
+                "执行命令 · ${tool.name}",
+                style = Pi.Small,
+                color = Pi.Text3,
+                modifier = Modifier.padding(vertical = 6.dp)
+            )
+        }
+    }
+}
+
+/** 本轮还没有任何已提交的中间步骤时，生成中自己就是那一行头部 */
+@Composable
+private fun LiveHeader(live: dev.pistudio.remote.net.LiveState, paneId: String) {
     Column(Modifier.fillMaxWidth()) {
         if (live.thinking.isNotBlank() || live.tools.isNotEmpty()) {
-            // 生成中的思考折叠成一行「思考中」，想看具体内容点一下再展开
             StepRow(live.thinking, live.tools, key = "live:$paneId", live = true)
-            Spacer(Modifier.height(6.dp))
-        }
-        if (live.text.isNotEmpty()) {
-            MarkdownBody(live.text + " ▍", projectPath)
         } else if (live.streaming) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(color = Pi.Accent, strokeWidth = 2.dp, modifier = Modifier.size(13.dp))
+                CircularProgressIndicator(
+                    color = Pi.Accent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(13.dp)
+                )
                 Spacer(Modifier.width(8.dp))
                 Text("正在生成", style = Pi.Small, color = Pi.Text3)
             }
