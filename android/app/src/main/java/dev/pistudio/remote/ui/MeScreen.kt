@@ -186,7 +186,7 @@ private fun MeHome() {
             Panel {
                 ListRow(
                     title = "会话缓存",
-                    subtitle = "电脑上压缩掉的歷史，手机上还能往上翻",
+                    subtitle = "电脑上压缩掉的历史，手机上还能往上翻",
                     detail = if (store.cacheOn) "${cache.first} 个 · ${fmtSizeLocal(cache.third)}" else "已关闭",
                     leading = {
                         Icon(Icons.Filled.Folder, null, tint = Pi.Text3, modifier = Modifier.size(19.dp))

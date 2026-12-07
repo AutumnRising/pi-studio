@@ -81,7 +81,7 @@ data class DeleteTarget(val file: String, val name: String, val paneId: String?)
  */
 class Store(val prefs: Prefs, val api: Api) {
 
-    /** 本机消息缓存：电脑上压缩掉的歷史还能在手机上往上翻 */
+    /** 本机消息缓存：电脑上压缩掉的历史还能在手机上往上翻 */
     val cache = SessionCache(prefs.appContext)
 
     companion object {
