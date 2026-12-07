@@ -87,7 +87,7 @@ fun FilesScreen() {
         }
     }
 
-    val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val dir = pendingUpload ?: return@rememberLauncherForActivityResult
         if (uri == null) {
             pendingUpload = null
@@ -143,7 +143,10 @@ fun FilesScreen() {
                 }
                 if (!list?.path.isNullOrEmpty()) {
                     IconText(Icons.Filled.CreateNewFolder, "新建文件夹", { mkdirName = "" })
-                    IconText(Icons.Filled.UploadFile, "上传", { pendingUpload = list?.path ?: "" })
+                    IconText(Icons.Filled.UploadFile, "上传", {
+                        pendingUpload = list?.path ?: ""
+                        uploadLauncher.launch(arrayOf("*/*"))
+                    })
                 }
                 RefreshButton { store.loadFiles(store.fileList?.path ?: "") }
             }

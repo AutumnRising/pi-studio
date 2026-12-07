@@ -2,6 +2,7 @@ package dev.pistudio.remote.ui
 
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -47,7 +48,9 @@ fun ConnectScreen() {
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val payload = scanQr(context, uri)
         if (payload == null) {
@@ -108,7 +111,15 @@ fun ConnectScreen() {
         )
         Spacer(Modifier.height(12.dp))
         Row2 {
-            GhostButton("从相册识别二维码", { picker.launch("image/*") }, icon = Icons.Filled.QrCodeScanner)
+            GhostButton(
+                "从相册识别二维码",
+                {
+                    picker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                icon = Icons.Filled.QrCodeScanner
+            )
         }
         Spacer(Modifier.height(30.dp))
         Text(

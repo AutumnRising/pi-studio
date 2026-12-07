@@ -103,8 +103,10 @@ fun ChatScreen(paneId: String) {
     }
     LaunchedEffect(input) { AppLocals.prefs.setDraft(paneId, input) }
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress to listState.canScrollBackward }.collect { (moving, back) ->
-            if (!moving) follow = !back
+        // 只看「用户真的滚完了一下」。跟着 canScrollBackward 一起监听的话，
+        // 键盘弹起把视口挤窄也会被判成「在往上翻」，发完消息就不跟到底了。
+        snapshotFlow { listState.isScrollInProgress }.collect { moving ->
+            if (!moving) follow = !listState.canScrollBackward
         }
     }
 
@@ -257,6 +259,9 @@ fun ChatScreen(paneId: String) {
                 picks = emptyList()
                 // 三种发送方式都清空输入框：消息已经在路上了，留着只会让人再点一次
                 input = ""
+                // 键盘弹起会把视口挤窄，跟随判定可能被算成「用户在往上翻」；
+                // 刚发出去的内容一定要看得见
+                follow = true
                 store.send(paneId, text, images, queue = mode == "queue", interrupt = mode == "interrupt")
             },
             onStop = { store.stop(paneId) }
@@ -308,19 +313,20 @@ private fun MessageRow(message: Msg, projectPath: String, onImage: (String) -> U
 
         message.isNote && message.text.isBlank() -> Unit
         message.isNote -> NoteBlock(message)
-        message.isUser -> UserBubble(message, onImage)
+        message.isUser -> UserBubble(message, onImage, onLong)
         else -> AssistantBlock(message, projectPath, onLong, onImage)
     }
 }
 
 @Composable
-private fun UserBubble(message: Msg, onImage: (String) -> Unit) {
+private fun UserBubble(message: Msg, onImage: (String) -> Unit, onLong: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(
             Modifier
                 .widthIn(max = 300.dp)
                 .clip(RoundedCornerShape(14.dp, 14.dp, 4.dp, 14.dp))
                 .background(Pi.AccentSoft)
+                .combinedClickable(onClick = {}, onLongClick = onLong)
                 .padding(horizontal = 13.dp, vertical = 10.dp)
         ) {
             if (message.text.isNotEmpty()) {
@@ -360,7 +366,7 @@ private fun AssistantBlock(
             if (message.text.isNotBlank()) Spacer(Modifier.height(8.dp))
         }
         if (message.text.isNotEmpty()) {
-            MarkdownBody(message.text, projectPath, onImage)
+            MarkdownBody(message.text, projectPath, onImage, onLong)
         }
         if (message.images.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))

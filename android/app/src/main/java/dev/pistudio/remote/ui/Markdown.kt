@@ -6,7 +6,9 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,12 +23,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -262,7 +268,8 @@ private data class Mark(val match: MatchResult, val kind: Kind)
 fun MarkdownBody(
     text: String,
     projectPath: String = "",
-    onImageTap: (String) -> Unit = {}
+    onImageTap: (String) -> Unit = {},
+    onLong: (() -> Unit)? = null
 ) {
     val blocks = remember(text) { splitMarkdown(text) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -285,8 +292,8 @@ fun MarkdownBody(
                     )
                 }
 
-                is MdBlock.Paragraph -> ParagraphText(block.text)
-                is MdBlock.Bullet -> BulletRow(block)
+                is MdBlock.Paragraph -> ParagraphText(block.text, onLong = onLong)
+                is MdBlock.Bullet -> BulletRow(block, onLong)
                 is MdBlock.Quote -> Row(Modifier.fillMaxWidth()) {
                     Box(
                         Modifier
@@ -313,14 +320,26 @@ fun MarkdownBody(
 }
 
 @Composable
-fun ParagraphText(text: String, color: Color = Pi.Text) {
+fun ParagraphText(text: String, color: Color = Pi.Text, onLong: (() -> Unit)? = null) {
     val context = LocalContext.current
     val annotated = remember(text) { inlineMarkdown(text) }
-    ClickableText(
-        text = annotated,
+    // detectTapGestures 给的是坐标，要经 TextLayoutResult 换算成字符下标才能查链接标注
+    var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
+        annotated,
         style = Pi.Body.copy(color = color),
-        onClick = { offset ->
-            annotated.getStringAnnotations("url", offset, offset).firstOrNull()?.let { openUrl(context, it.item) }
+        onTextLayout = { layout = it },
+        modifier = Modifier.pointerInput(annotated, onLong) {
+            // 自己接管手势：ClickableText 会把长按整段吞掉，消息级的「复制/回溯」就废了
+            detectTapGestures(
+                onTap = { position ->
+                    val result = layout ?: return@detectTapGestures
+                    val offset = result.getOffsetForPosition(position)
+                    annotated.getStringAnnotations("url", offset, offset).firstOrNull()
+                        ?.let { openUrl(context, it.item) }
+                },
+                onLongPress = { onLong?.invoke() }
+            )
         }
     )
 }
@@ -337,7 +356,7 @@ fun openUrl(context: Context, url: String) {
 }
 
 @Composable
-private fun BulletRow(block: MdBlock.Bullet) {
+private fun BulletRow(block: MdBlock.Bullet, onLong: (() -> Unit)? = null) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -349,7 +368,7 @@ private fun BulletRow(block: MdBlock.Bullet) {
             color = Pi.Text3,
             modifier = Modifier.width(20.dp)
         )
-        Column(Modifier.weight(1f)) { ParagraphText(block.text) }
+        Column(Modifier.weight(1f)) { ParagraphText(block.text, onLong = onLong) }
     }
 }
 

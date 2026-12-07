@@ -4,6 +4,7 @@ package dev.pistudio.remote.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -46,6 +47,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -345,11 +348,23 @@ fun Field(
     imeAction: ImeAction = ImeAction.Next,
     onDone: () -> Unit = {},
     keyboardType: androidx.compose.ui.text.input.KeyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
+    /** 改名这类「替换原有名字」的输入框：预填内容整段选中，直接打字就是覆盖 */
+    selectAll: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    // BasicTextField 给 String 时光标固定在 0，预填内容会被「插到前面」而不是接着写
+    val selection = remember {
+        mutableStateOf(
+            if (selectAll && value.isNotEmpty()) androidx.compose.ui.text.TextRange(0, value.length)
+            else androidx.compose.ui.text.TextRange(value.length)
+        )
+    }
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+        value = TextFieldValue(value, selection.value),
+        onValueChange = { next ->
+            selection.value = next.selection
+            onValueChange(next.text)
+        },
         singleLine = singleLine,
         maxLines = maxLines,
         textStyle = Pi.Body.copy(color = Pi.Text),
@@ -643,6 +658,7 @@ fun InputDialog(
                 value = text,
                 onValueChange = { text = it },
                 placeholder = "",
+                selectAll = true,
                 imeAction = ImeAction.Done,
                 onDone = { onConfirm(text.trim()) }
             )
