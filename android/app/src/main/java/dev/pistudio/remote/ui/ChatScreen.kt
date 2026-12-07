@@ -423,14 +423,16 @@ private fun StepRow(
     thinking: String,
     tools: List<dev.pistudio.remote.net.ToolRef>,
     key: String,
-    streaming: Boolean = false
+    live: Boolean = false
 ) {
     val store = AppLocals.store
     // 展开状态存 Store：流式期间 thinking.length 每帧都在变，以前 remember(length)
     // 会把用户刚点开的思考正文重新折叠掉——就是「看思考时老是自己关」的根因。
-    val expanded = store.stepOpen[key] ?: streaming
+    // 生成中也一律默认折叠：思考全文一个字一个字刷在手机上，会把止经回复顶出屏幕。
+    val expanded = store.stepOpen[key] ?: false
     val parts = ArrayList<String>()
-    if (thinking.isNotBlank()) parts += "思考 ${fmtTokens(thinking.length)} 字"
+    // 回复之前只显示一个「思考中」，不报字数（刷屏的那个刷屏）
+    if (live) parts += "思考中" else if (thinking.isNotBlank()) parts += "思考 ${fmtTokens(thinking.length)} 字"
     if (tools.isNotEmpty()) parts += "${tools.size} 步"
     Column(
         Modifier
@@ -518,10 +520,15 @@ private fun ToolChips(tools: List<dev.pistudio.remote.net.ToolRef>) {
 
 @Composable
 private fun StreamingBlock(live: dev.pistudio.remote.net.LiveState, projectPath: String, paneId: String) {
+    val store = AppLocals.store
+    // 正文一开始输出就把思考行收回去：用户要看的是回复，别被刚展开的思考占着位置
+    LaunchedEffect(live.text.isNotEmpty()) {
+        if (live.text.isNotEmpty()) store.stepOpen.remove("live:$paneId")
+    }
     Column(Modifier.fillMaxWidth()) {
         if (live.thinking.isNotBlank() || live.tools.isNotEmpty()) {
-            // 生成中的思考默认摊开，让人边生成边读
-            StepRow(live.thinking, live.tools, key = "live:$paneId", streaming = true)
+            // 生成中的思考折叠成一行「思考中」，想看具体内容点一下再展开
+            StepRow(live.thinking, live.tools, key = "live:$paneId", live = true)
             Spacer(Modifier.height(6.dp))
         }
         if (live.text.isNotEmpty()) {

@@ -4,10 +4,13 @@ package dev.pistudio.remote.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -596,12 +599,25 @@ fun ActionSheet(title: String, items: List<SheetItem>, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                // 点灰色区域（面板以外）= 取消。usePlatformDefaultWidth=false 之后整个屏幕
+                // 都是弹窗内容，系统那层「点外面关闭」已经不存在了，得自己接。
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.BottomCenter
+        ) {
             Column(
                 Modifier
                     .fillMaxWidth()
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                     .background(Pi.Surface)
+                    // 面板自身的空白处不算「外面」：把点击吃掉，别穿透到遮罩上把面板关掉
+                    .pointerInput(Unit) { detectTapGestures { } }
                     .navigationBarsPadding()
                     .imePadding()
             ) {
