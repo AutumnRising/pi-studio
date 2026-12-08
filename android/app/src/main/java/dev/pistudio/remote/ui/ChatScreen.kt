@@ -666,6 +666,39 @@ private fun isStepMessage(m: Msg): Boolean =
     !m.isUser && !m.isNote && m.text.isBlank() && m.images.isEmpty()
 
 /**
+ * live 的内容是不是**已经作为正式消息进了列表**（同一条消息的两份副本）。
+ *
+ * 桌面端只在整轮结束（turn_end）才清 live，而消息列表在 message_end 后 120ms 就拿到了这条
+ * 完整消息 —— 工具执行期间这个窗口特别长（整段工具时间），同一段话就会出现两遍：一份是列表里
+ * 那条（带 token 数与真实工具状态，是权威），一份是 live 的流式副本（就是用户看到的「两段一样
+ * 的话」，带光标）。所以入库副本一到，就不再渲染 live。
+ *
+ * 为什么不在桌面端 message_end 就清 live：那样正文会先消失、几百毫秒后才从列表里回来（闪一下），
+ * 而且修不到点子上 —— live 的「思考 + 工具」行还是会和入库那条里的重复一遍。
+ *
+ * 三项全一致才算同一份（正文/思考/工具 id+名字）：工具状态不算 —— live 里是 running，列表里
+ * 已回填 done，回填不该改变一条消息的身份（同 [Msg.key] 的口径）。
+ *
+ * 文本比的是**去掉所有空白**后的内容：入库时正文按 ''、思考按 '\n\n' 拼接（format.ts），而
+ * live 是逐 delta 直连，多个块时两端就差在分隔符上。只差分隔符还是同一条消息；若因此判不出，
+ * 就是退回「显示两份」的老行为，不会多屏蔽掉什么。
+ */
+private fun isSettled(msgs: List<Msg>, live: dev.pistudio.remote.net.LiveState): Boolean {
+    if (live.text.isBlank() && live.thinking.isBlank() && live.tools.isEmpty()) return false
+    // 图片/命令输出会被转成 note 消息挂在助手消息后面，要跳过它们看最后那条真消息
+    val last = msgs.lastOrNull { !it.isNote } ?: return false
+    if (!last.isAssistant) return false
+    if (flat(last.text) != flat(live.text)) return false
+    if (flat(last.thinking) != flat(live.thinking)) return false
+    val stored = last.tools.map { it.id + ":" + it.name }.toSet()
+    val current = live.tools.map { it.id + ":" + it.name }.toSet()
+    return stored == current
+}
+
+/** 去掉所有空白后再比（见 [isSettled]：两端拼接块时的分隔符不同） */
+private fun flat(s: String): String = s.filterNot { it.isWhitespace() }
+
+/**
  * 把消息列表压成列表项，**从最新到最旧**（LazyColumn 是 reverseLayout）。
  * 连续的中间步骤 = 一轮，合并成一个折叠块——这才是「刷屏」的正解：
  * 一轮里几十条「想一下 + 调一个工具」在手机上就该是一行，展开才看每一步。
@@ -695,8 +728,10 @@ private fun buildChatItems(
     val out = ArrayList<ChatItem>()
     // 生成中才挂 live：正文/思考/工具/流式标志任一非空。生成结束后（全空 + streaming=false）
     // 不再挂 Live 项——速率已改到顶部上下文行常驻显示（见 ChatState.lastSpeeds），聊天流里不重复。
-    val liveOn = live.text.isNotEmpty() || live.thinking.isNotBlank() ||
-        live.tools.isNotEmpty() || live.streaming
+    // isSettled 再挡一层：这条消息已经进列表了，就别再渲染 live 那份副本（两段一样的话）。
+    val liveOn = !isSettled(msgs, live) &&
+        (live.text.isNotEmpty() || live.thinking.isNotBlank() ||
+            live.tools.isNotEmpty() || live.streaming)
     if (liveOn) {
         // 正文是本轮最新的东西，排在最底下（reverseLayout 的 index 0 侧）
         if (live.text.isNotEmpty()) out += ChatItem.Stream(live.text)
