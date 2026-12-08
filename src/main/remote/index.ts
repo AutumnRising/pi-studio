@@ -130,6 +130,7 @@ interface RemoteDeps {
   newSession: (projectId: string) => Promise<RemoteUiResult>
   /** 请桌面渲染进程关掉一个打开中的对话 */
   closePane: (paneId: string) => Promise<RemoteUiResult>
+  reloadPane: (paneId: string) => Promise<RemoteUiResult>
   /** 请桌面渲染进程把一个磁盘文件夹登记成项目（桌面侧的侧边栏也会立刻多出这一项） */
   createProject: (path: string, name?: string) => Promise<RemoteProjectInfo>
 }
@@ -231,6 +232,7 @@ export class RemoteManager {
       openSession: (input) => this.openSession(input),
       newSession: (projectId) => this.newSession(projectId),
       closePane: (paneId) => this.closePane(paneId),
+      reloadPane: (paneId) => this.reloadPane(paneId),
       messages: (paneId) => this.messages(paneId),
       live: (paneId) => this.liveOf(paneId),
       contextStats: (paneId) => this.contextStats(paneId),
@@ -389,6 +391,26 @@ export class RemoteManager {
 
   async newSession(projectId: string): Promise<string> {
     return this.runAction(`new:${projectId}`, () => this.deps.newSession(projectId))
+  }
+
+  /**
+   * 重新加载这个对话：让渲染进程停掉它的 pi 进程、再按原会话文件拉起来（顺带重读技能/模型配置）。
+   * 2026-12-09：手机上要的是"刷新会话"=桌面端那个「重新加载对话」，不是"再拉一次列表"，两者别混。
+   * 正在生成就直接拒：stop 会把这一步的活掐掉，那是不可逆的打断，得由用户自己先按停止。
+   * 不动 registry：窗格一直在（渲染端会置 starting），重启后 pi:start 会把新状态注册回来。
+   */
+  async reloadPane(paneId: string): Promise<RemoteUiResult> {
+    const id = String(paneId ?? '').trim()
+    if (!id) throw new Error('缺少对话 id')
+    if (this.registry.get(id)?.streaming) throw new Error('这一步还在生成中，先停止再重新加载')
+    const result = await this.deps.reloadPane(id)
+    if (result.ok) {
+      // 进程换了一个，本机记的"生成中"内容与速率都不再属于新进程
+      this.live.delete(id)
+      this.speeds.delete(id)
+      this.libraryCache = null
+    }
+    return result
   }
 
   /** 关掉桌面端一个打开中的对话。只关窗口：会话记录还在电脑的「历史」里，随时能再打开 */

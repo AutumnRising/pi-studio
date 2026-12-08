@@ -112,6 +112,19 @@ export function App(): React.JSX.Element {
         await useApp.getState().closePane(paneId)
         return { ok: true, paneId }
       }
+      if (action.action === 'reload-pane') {
+        const paneId = action.paneId
+        if (!paneId) return { ok: false, error: '缺少对话 id' }
+        if (!useApp.getState().panes.some((item) => item.id === paneId)) {
+          return { ok: false, error: '电脑上没有这个对话（可能已经关掉了）' }
+        }
+        // reloadPane 自己会把窗格置成 starting 并 toast / 写错误，这里只回"有没有受理"
+        await useApp.getState().reloadPane(paneId)
+        const now = useApp.getState().panes.find((item) => item.id === paneId)
+        return now?.status === 'error'
+          ? { ok: false, error: '电脑上重新加载失败了，请在电脑端看一眼' }
+          : { ok: true, paneId }
+      }
       if (action.action === 'add-project') {
         if (!action.path) return { ok: false, error: '缺少文件夹路径' }
         const project = await useApp.getState().adoptProject(action.path)

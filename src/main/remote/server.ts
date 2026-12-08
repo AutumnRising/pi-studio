@@ -47,6 +47,7 @@ const MANAGE_ROUTES = new Set([
   '/api/session/delete',
   '/api/session/fork',
   '/api/pane/close',
+  '/api/pane/reload',
   '/api/pane-model',
   '/api/capability',
   '/api/settings',
@@ -76,6 +77,8 @@ export interface RemoteBackend {
   newSession(projectId: string): Promise<string>
   /** 关掉桌面端一个打开中的对话（只关窗口，不动会话记录） */
   closePane(paneId: string): Promise<RemoteUiResult>
+  /** 让桌面端重新加载这个对话（重启它的 pi 进程） */
+  reloadPane(paneId: string): Promise<RemoteUiResult>
   messages(paneId: string): Promise<RemoteMessage[]>
   live(paneId: string): {
     text: string
@@ -748,6 +751,25 @@ export class RemoteServer {
             return
           }
           sendJson(res, 200, { ok: true })
+          return
+        }
+        if (path === '/api/pane/reload') {
+          const paneId = String(body.paneId ?? '').trim()
+          if (!paneId) {
+            sendJson(res, 400, { error: '缺少对话 id' })
+            return
+          }
+          try {
+            const result = await this.backend.reloadPane(paneId)
+            if (!result.ok) {
+              sendJson(res, 409, { error: result.error || '电脑上没有重新加载这个对话' })
+              return
+            }
+            sendJson(res, 200, { ok: true })
+          } catch (e) {
+            // 生成中拒绝这类"不能做"要说清楚原因，别回 500 让用户以为电脑坏了
+            sendJson(res, 409, { error: e instanceof Error ? e.message : String(e) })
+          }
           return
         }
         if (path === '/api/dir/mkdir') {

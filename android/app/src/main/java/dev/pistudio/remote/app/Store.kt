@@ -596,6 +596,44 @@ class Store(val prefs: Prefs, val api: Api) {
         }
     }
 
+    /**
+     * 手机上要的「刷新会话」：让**电脑**把这个对话重新加载一遍（停掉它的 pi 进程再按原会话文件拉起来，
+     * 顺带重读技能与模型配置），手机这边跟着重读一次。
+     *
+     * 2026-12-09：用户先报「重新读取消息没实装」，我做成"只重拉列表"之后他说清楚要的是桌面端那个
+     * 「重新加载对话」。两件事别混：那条只让手机重新拉，这条让电脑重新读一遍磁盘上的会话文件。
+     * 需要电脑端 0.1.24+（`/api/pane/reload`）；旧电脑端回 404 就说清要更新电脑端——
+     * **不要偷偷退回"只重拉列表"**：用户点的是「重新加载」，做了另一件事又不说是最坏的。
+     * 正在生成时不发：重载会把这一步的活掐掉，那是不可逆的打断，得让他自己先按停止。
+     * 电脑重启一个大会话可能超过手机 30 秒的读超时：**超时不算失败**，等几秒再拉一次，
+     * 真失败会由那一次拉取自己把错误显示出来。
+     */
+    fun reloadSession(paneId: String) {
+        if (panes.firstOrNull { it.id == paneId }?.streaming == true) {
+            toast("这一步还在生成中，先停止再重新加载")
+            return
+        }
+        toast("正在电脑上重新加载…")
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api.reloadPane(paneId) }
+                delay(1500)
+                reloadChat(paneId)
+            } catch (e: Exception) {
+                when {
+                    e is ApiError && e.code == 404 ->
+                        toast("电脑端没有这个动作，先在电脑上更新 Pi Studio（0.1.24 起）")
+                    e is java.net.SocketTimeoutException -> {
+                        toast("电脑还在重新加载，等它起来我再拉一次")
+                        delay(6000)
+                        reloadChat(paneId)
+                    }
+                    else -> surface(e)
+                }
+            }
+        }
+    }
+
     fun closeChat() {
         chatPaneId = null
     }

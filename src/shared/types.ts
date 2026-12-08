@@ -671,16 +671,16 @@ export interface RemoteDirEntry {
 
 /**
  * 主进程请求桌面渲染进程执行的动作。
- * 手机只能触发「打开已有会话」「新建对话」「关窗口」「加项目」，真正的 pi 进程仍由渲染进程按既有路径拉起。
+ * 手机只能触发「打开已有会话」「新建对话」「关窗口」「重新加载」「加项目」，真正的 pi 进程仍由渲染进程按既有路径拉起。
  */
 export interface RemoteUiAction {
   id: string
-  action: 'open-session' | 'new-session' | 'close-pane' | 'add-project'
+  action: 'open-session' | 'new-session' | 'close-pane' | 'add-project' | 'reload-pane'
   cwd?: string
   file?: string
   title?: string
   projectId?: string
-  /** close-pane：要关掉的桌面端对话 */
+  /** close-pane / reload-pane：要关掉或重新加载的桌面端对话 */
   paneId?: string
   /** add-project：要绑定成项目的磁盘文件夹（已由主进程确认存在） */
   path?: string

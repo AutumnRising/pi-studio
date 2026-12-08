@@ -386,6 +386,9 @@ class Api(val prefs: Prefs) {
 
     suspend fun closePane(paneId: String) = post("/api/pane/close", JSONObject().put("paneId", paneId))
 
+    /** 让电脑重新加载这个对话（重启它的 pi 进程）。电脑端 0.1.24 起才有，旧版回 404 */
+    suspend fun reloadPane(paneId: String) = post("/api/pane/reload", JSONObject().put("paneId", paneId))
+
     suspend fun messages(paneId: String): List<Msg> =
         get("/api/messages?paneId=${java.net.URLEncoder.encode(paneId, "UTF-8")}")
             .optJSONArray("messages").toList { Msg.from(it) }

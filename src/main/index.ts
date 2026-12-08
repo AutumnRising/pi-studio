@@ -962,6 +962,9 @@ async function main(): Promise<void> {
     openSession: (input) => requestRenderer({ action: 'open-session', ...input }),
     newSession: (projectId) => requestRenderer({ action: 'new-session', projectId }),
     closePane: (paneId) => requestRenderer({ action: 'close-pane', paneId }, 20_000),
+    // 重新加载 = 停掉这个 pi 进程再按原会话文件拉起来，比关窗慢得多（大会话要重读整个文件），
+    // 所以超时给到 90 秒；手机端不等这么久——它会先回「正在重新加载」，超时另有处理
+    reloadPane: (paneId) => requestRenderer({ action: 'reload-pane', paneId }, 90_000),
     createProject: async (path, name) => {
       const result = await requestRenderer({ action: 'add-project', path, name })
       if (!result.ok) throw new Error(result.error || '电脑端没有添加这个项目')
