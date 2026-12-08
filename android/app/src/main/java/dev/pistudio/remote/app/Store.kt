@@ -35,7 +35,21 @@ import org.json.JSONObject
 /** 一个对话在本机的状态。服务端是权威，这里只做乐观更新与事件回填。 */
 class ChatState(val paneId: String) {
     var messages by mutableStateOf<List<Msg>>(emptyList())
-    var live by mutableStateOf(LiveState.empty)
+    private val _live = mutableStateOf(LiveState.empty)
+    /** 最近一次算出的非零解码/预填充速率，上下文行常驻显示用（为什么需要见 live 的 setter）。 */
+    var lastSpeeds by mutableStateOf(dev.pistudio.remote.net.Speeds(0.0, 0.0))
+    /**
+     * 自定义 setter：顺带把非零速率记进 lastSpeeds。
+     * 解码/预填充的 token 数只在 message_end 那一刻才有，下一步 message_start 桌面端会把
+     * 速率记录重置成 0；上下文行要常驻显示上一步算出的值，不能被 0 冲掉。
+     * 四处写 live 的地方（SSE live / 轮询 / 进会话 / 断线回补）都走这个 setter，不必逐处记。
+     */
+    var live: LiveState
+        get() = _live.value
+        set(value) {
+            _live.value = value
+            if (value.speeds.decode > 0 || value.speeds.prefill > 0) lastSpeeds = value.speeds
+        }
     var loading by mutableStateOf(false)
     var sending by mutableStateOf(false)
     var aborting by mutableStateOf(false)

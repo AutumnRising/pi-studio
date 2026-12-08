@@ -195,7 +195,9 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
             }
         )
 
-        // 上下文一行（与电脑右侧边栏同源）：占用 token / 窗口 + 百分比 + 细进度条
+        // 上下文一行（与电脑右侧边栏同源）：占用 token / 窗口 + 百分比；右侧常驻显示最近一次
+        // 解码/预填充速率。速率只在 message_end 算得出（生成中是 0），所以显示 lastSpeeds（上一步
+        // 的非零值）：每一步结束刷新、生成期间也不消失。进度条按用户要求去掉，位置让给速率。
         chat.contextInfo?.let { ctx ->
             if (ctx.contextWindow > 0) {
                 Row(
@@ -212,19 +214,18 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
                         color = if (ctx.percent >= 85) Pi.Danger else Pi.Text3
                     )
                     Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Pi.BgSoft)
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(fraction = (ctx.percent.coerceIn(0.0, 100.0) / 100).toFloat())
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(if (ctx.percent >= 85) Pi.Danger else Pi.Accent)
+                    val sp = chat.lastSpeeds
+                    if (sp.decode > 0 || sp.prefill > 0) {
+                        val parts = ArrayList<String>()
+                        if (sp.decode > 0) parts += "解码 ${String.format(Locale.US, "%.0f", sp.decode)}"
+                        if (sp.prefill > 0) parts += "预填充 ${String.format(Locale.US, "%.0f", sp.prefill)}"
+                        Text(
+                            parts.joinToString(" · ") + " tok/s",
+                            style = Pi.Caption,
+                            color = Pi.Text3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
