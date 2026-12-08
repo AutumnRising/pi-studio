@@ -65,16 +65,35 @@ const READ_INFO = `(async () => {
   }
 })()`
 
-/** 只认精确文案，避免点到「签到记录」这类只做跳转的元素 */
+/**
+ * 找签到按钮。
+ * 以前只认几个精确文案（怕误点「签到记录」这类跳转），但实测真实文案是
+ * 「点击这里签到」（截图里的绿色按钮），精确匹配会一个都匹配不上，定时任务就永远
+ * 停在「没找到签到按钮」。改成：只从可点元素里找，含「签到」就候选，带「点击/立即」
+ * 优先，同时排除带「记录/统计/说明/规则/历史」的跳转类（卡片标题「每日签到」是标题
+ * 元素、不在可点选择器里，不会被误点）。
+ */
 const CLICK_SIGN = `(() => {
-  const wanted = ['立即签到', '签到', '每日签到', '点击签到', '签到领流量']
-  const nodes = Array.from(document.querySelectorAll('button, a, [role="button"]'))
+  const bad = /记录|统计|说明|规则|历史|中心|帮助/
+  const clean = (el) => String(el.textContent || '').replace(/\\s+/g, '').slice(0, 24)
+  const nodes = Array.prototype.slice.call(
+    document.querySelectorAll('button, a, [role="button"], [class*="btn"], [class*="button"]')
+  )
+  let fallback = null
   for (const el of nodes) {
-    const text = (el.textContent || '').replace(/\\s+/g, '')
-    if (wanted.includes(text) && !el.disabled) {
+    const text = clean(el)
+    if (!text || text.indexOf('签到') < 0 || bad.test(text)) continue
+    if (el.disabled) continue
+    if (/点击|立即|马上|现在/.test(text)) {
       el.click()
       return 'clicked:' + text
     }
+    if (!fallback) fallback = el
+  }
+  if (fallback) {
+    const text = clean(fallback)
+    fallback.click()
+    return 'clicked:' + text
   }
   return 'no-button'
 })()`
@@ -101,7 +120,8 @@ const DUMP_CAPTCHA = `(() => {
     el.tagName + ' ' + clsOf(el) + ' ' + (el.id || '') + ' ' + (el.getAttribute && el.getAttribute('src') || '')
   )
   const nodes = Array.prototype.slice.call(document.querySelectorAll('*')).filter(hit).slice(0, 40).map(pick)
-  return JSON.stringify({ url: location.href, hit: nodes.length, nodes: nodes })
+  const clickable = Array.prototype.slice.call(document.querySelectorAll('button, a, [role="button"], [class*="btn"]')).slice(0, 40).map(pick)
+  return JSON.stringify({ url: location.href, hit: nodes.length, nodes: nodes, clickable: clickable }).slice(0, 9000)
 })()`
 
 function delay(ms: number): Promise<void> {
@@ -318,9 +338,15 @@ export class SakuraSign {
    */
   async signViaApi(): Promise<{ attempted: boolean; detail: string }> {
     try {
-      // 把 URL 交给 cookies.get，让 Chromium 自己按域名规则选 cookie（host-only 的不会发给子域）
-      const cookies = await session.fromPartition(PARTITION).cookies.get({ url: SIGN_API })
+      // 实测按 api 子域过滤只拿到很少（登录 cookie 很可能是 host-only 只属于 www），
+      // 拿不到 SESSION 就是那句「仅支持 SESSION 鉴权」。所以取 www 那份登录态再发一次：
+      // 头部是我们自己拼的，服务端认不认只试一次就知道，不行就丢掉这条路。
+      const jar = session.fromPartition(PARTITION)
+      const scoped = await jar.cookies.get({ url: SIGN_API })
+      const www = await jar.cookies.get({ url: USER_PAGE })
+      const cookies = scoped.length >= www.length ? scoped : www
       if (!cookies.length) return { attempted: false, detail: '没有可用的网页登录态' }
+      const names = cookies.map((item) => item.name).slice(0, 4).join(',')
       const res = await fetch(SIGN_API, {
         method: 'POST',
         headers: {
@@ -331,8 +357,12 @@ export class SakuraSign {
         },
         signal: AbortSignal.timeout(20_000)
       })
-      const text = String(await res.text().catch(() => '')).slice(0, 160).replace(/\s+/g, ' ')
-      return { attempted: true, detail: `接口 HTTP ${res.status} ${text}`.slice(0, 200) }
+      const text = String(await res.text().catch(() => '')).slice(0, 120).replace(/\s+/g, ' ')
+      // cookie 只写名字不写值（值就是凭据，不能出现在界面与日志里）
+      return {
+        attempted: true,
+        detail: ('接口 HTTP ' + res.status + ' cookie:' + names + ' ' + text).slice(0, 200)
+      }
     } catch (error) {
       return { attempted: false, detail: error instanceof Error ? error.message : String(error) }
     }
