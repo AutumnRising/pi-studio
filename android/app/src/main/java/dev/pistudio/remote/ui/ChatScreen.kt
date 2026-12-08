@@ -55,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -1285,6 +1286,9 @@ private fun UiRequestDialog(request: UiRequest, onRespond: (JSONObject) -> Unit)
 
 @Composable
 private fun ImageViewer(url: String, onDismiss: () -> Unit) {
+    val store = AppLocals.store
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss) {
         Box(
             Modifier
@@ -1299,6 +1303,49 @@ private fun ImageViewer(url: String, onDismiss: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
                 contentScale = ContentScale.Fit
             )
+            // 大图是唯一看得清整张图的地方，「存下来」就放在这一层。
+            // 三种图片来源（附件 / 正文里的图 / 内联 data:）到这里已经是一个 URL，不用再分头做。
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 34.dp)
+                    .background(Color(0x80_00_00_00), RoundedCornerShape(999.dp))
+                    .clickable(enabled = !saving) {
+                        saving = true
+                        scope.launch {
+                            try {
+                                // 取图（网络）与写相册（磁盘）都不许占主线程：Api.bytes 是同步 execute()
+                                val where = kotlinx.coroutines.withContext(
+                                    kotlinx.coroutines.Dispatchers.IO
+                                ) { dev.pistudio.remote.net.PhoneSave.save(url) }
+                                store.toast(where)
+                            } catch (e: Exception) {
+                                // 一定带上原因：有些异常 message 是 null（主线程网络就是一条空 toast），
+                                // 只说一句「保存失败」等于没报错，用户只会以为按钮坏了。
+                                store.toast("保存失败：" + (e.message ?: e.javaClass.simpleName))
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    }
+                    .padding(horizontal = 20.dp, vertical = 11.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (saving) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        if (saving) "正在保存" else "保存到手机",
+                        style = Pi.Small,
+                        color = Color.White
+                    )
+                }
+            }
         }
     }
 }
