@@ -539,51 +539,11 @@ export class RemoteManager {
   }
 
   async sakuraCheckin(): Promise<SakuraPanel> {
-    // 不等整轮跑完：需要拖滑块时可能要好几分钟，按钮不该一直卡在「处理中」
+    // 不等整轮跑完：需要人工过验证码时可能要好几分钟，按钮不该一直卡在「处理中」
     // 进度靠 onChange → remote:sakura 实时推给界面
-    void (async () => {
-      this.sign.touchAttempt()
-      // 先试直接调接口：成了连窗口都不用开；没成再走页面流程，并把原因带过去
-      const hint = await this.attemptApiSign()
-      if (hint) await this.sign.checkin({ interactive: true, hint })
-    })()
+    this.sign.touchAttempt()
+    void this.sign.checkin({ interactive: true })
     return this.sakuraPanel()
-  }
-
-  /**
-   * 先试「带着网页登录态直接调签到接口」。
-   * 返回空串表示这事已经办完了（不用再开窗口）；返回一句话表示要回落到页面流程。
-   *
-   * 为什么先试它：实测官方 `api.natfrp.com/v4/user/sign` 只认 SESSION（访问密钥会被拒），
-   * 而 persist:sakura 里正好有那份登录态；走成就不需要开网页、不需要过 GeeTest，
-   * 也不依赖某个会话在跑。失败了只是多一个请求，后面的页面流程与以前完全一样。
-   * 为什么以访问密钥查到的状态为准：签没签上只有服务端知道，接口响应文案不算证据。
-   */
-  private async attemptApiSign(): Promise<string> {
-    const token = this.config.sakuraToken.trim()
-    if (!looksLikeToken(token)) return '没有访问密钥，无法确认签到结果'
-    const attempt = await this.sign.signViaApi()
-    if (!attempt.attempted) return attempt.detail
-    try {
-      const account = await fetchAccount(token)
-      this.sakuraAccount = account
-      if (account.signed) {
-        this.sign.markSigned(
-          `已自动签到（直接走接口，没开网页、没过验证码），连续 ${account.signDays} 天`,
-          account.signDays,
-          account.signTraffic
-        )
-        return ''
-      }
-      return attempt.detail
-    } catch (error) {
-      // 确认不了状态就当没成，回落页面流程（比误报成功安全）
-      return (
-        attempt.detail +
-        '；确认状态失败：' +
-        (error instanceof Error ? error.message : String(error)).slice(0, 60)
-      )
-    }
   }
 
   /** 定时签到：先用访问密钥探一次，已签到就不打扰用户、也不弹窗口 */
@@ -604,9 +564,7 @@ export class RemoteManager {
         // API 查不到就退回网页流程
       }
     }
-    const hint = await this.attemptApiSign()
-    if (!hint) return
-    await this.sign.checkin({ interactive: false, hint })
+    await this.sign.checkin({ interactive: false })
   }
 
   async installFrpc(): Promise<{ ok: boolean; error?: string; version?: string }> {

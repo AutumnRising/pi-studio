@@ -7,10 +7,12 @@
 
 ## 1. 一句话结论
 
-签到**必须**过 GeeTest 滑块，所以这套实现不做验证码破解、不存账号密码，而是：
-**用一个长期保留 cookie 的隐藏窗口，到点自动打开官网、自动点「签到」；一旦拦到滑块，就把窗口闪到人面前 + 发系统通知，人拖完自动记账。**
+签到**必须**过极验（GeeTest）验证码，所以不存账号密码：
+**用一个长期保留 cookie 的隐藏窗口，到点自动打开官网、自动点「签到」；弹出来的九宫格点选题由本机模型识图（只回答"点哪几格"），程序用可信鼠标事件点那些格并提交；认不出才把窗口闪到人面前 + 发系统通知。**
 
-因此它的可靠性上限不是"无人值守 100% 成功"，而是"**绝不静默失败**"——要么签上，要么明确告诉人现在需要你拖一下。
+> ⚠️ 本文件 2026-12-08 之前写的地方凡提到"**滑块**"都是错的——实测是**九宫格点选**（「请选中下图中所有的：<目标小图>」，题目是图片）。见 §13。
+
+因此它的可靠性上限不是"无人值守 100% 成功"，而是"**绝不静默失败**"——要么签上，要么界面上写清楚卡在哪一步、需要人做什么。
 
 ---
 
@@ -21,6 +23,7 @@
 | `POST /cgi/v4/user/sign` | 服务端要求 `validate` 参数（GeeTest 产物），缺失直接拒 |
 | `GET /cgi/v4/user/sign?gt` | 只下发 `gt` / `challenge`，不返回签到结果 |
 | 用访问密钥（`Authorization: Bearer`）调 `api.natfrp.com/v4/user/info` | **能读状态**（`sign.signed/days/traffic/last`），但**不能签到** |
+| `GET/POST api.natfrp.com/v4/user/sign` | 接口**存在**，但回 `{"code":401,"msg":"当前接口仅支持 SESSION 鉴权"}`；把网页的 `PHPSESSID` 一起带上仍然被拒 → **这条路是死的**，代码里不再试（2026-12-08 实测） |
 
 结论：**访问密钥只用于"查"，网页登录态才用于"签"**。这两套凭据互相独立，配置里也分开存：
 
@@ -49,10 +52,19 @@ SakuraSign（src/main/remote/sakuraSign.ts）
   ├─ 执行：checkin({ interactive })
   │    ├─ ensureWindow(partition: 'persist:sakura')
   │    ├─ loadUserPage → readInfo（页面内 fetch /cgi/v4/user/info）
-  │    ├─ CLICK_SIGN（精确文案点击）
-  │    ├─ waitFor(signed) 8 分钟
+  │    ├─ CLICK_SIGN（含「签到」的可点元素，排除「记录/统计/说明…」这类跳转）
+  │    ├─ waitFor(signed) 4s / 1.5s —— 没成说明要验证码
+  │    ├─ solveGeetestClick（≤2 轮，见 §13）→ 成了就 finish
+  │    ├─ captureEvidence（截图 + 页面节点 → userData/sign-evidence/，留最近 5 组）
+  │    ├─ waitFor(signed) 8 分钟（等人）
   │    └─ 超时 → startWatch 30 分钟
   └─ 状态：emit(patch) → hooks.onChange
+
+GeetestClick（src/main/remote/geetestClick.ts）—— 极验九宫格点选的自动解答
+  ├─ 读 .geetest_item × 9 与 .geetest_commit 的矩形（不是九宫格就直接放弃，不猜）
+  ├─ capturePage(面板矩形) 只截验证码那一块
+  ├─ modelConfig.listVisionModels() 逐个试「声明支持图片」的模型 → 要 {"target","cells":[0-8]}
+  └─ webContents.debugger 的 CDP Input.dispatchMouseEvent 点格心与提交（退路 sendInputEvent）
 ```
 
 类型契约（`src/shared/types.ts`）：
@@ -309,3 +321,46 @@ t+12s   state=waiting  "还没登录，请在窗口里登录樱花账号"   ← 
 - [ ] 改页面选择器：用真实页面验证 `clicked:` 返回值，别只看代码
 - [ ] 文案、日志、示例配置里不出现真实访问密钥（只写 `abcd1234` 这类占位）
 - [ ] 手动跑一遍隔离实例，确认"上次尝试 / 下次执行"两行都更新
+
+---
+
+## 13. 2026-12-08 实测更正：验证码是「九宫格点选」，不是滑块
+
+这一天用 CDP 直接驱动正在运行的应用（`--remote-debugging-port=9223` + 一个零依赖客户端）把整条路
+跑通了一次，今天的签到就是这么签上的。以下是**实测**结论，纠正本文件此前的假设。
+
+**1）验证码长什么样。** 极验 v3 的 **点选题**：`static/js/click.3.1.2.js`、`type=click`；
+面板 `.geetest_panel_box`，九格 `.geetest_item`（99×99），提交 `.geetest_commit`（选中后去掉
+`geetest_disable`）；**题目本身是一张图**（`.geetest_tip_img` 的 background），DOM 里读不到"要点什么"。
+→ 只能看图，所以必须有识图。
+
+**2）谁来看图。** `models.json` 里 `input` 含 `image` 的模型（实测三个本地 provider 全都标了
+`['text','image']`——**别拿模型名里的量化后缀推断能力**）。两个硬性条件：
+
+- `max_tokens` 要给够（1200）：这类模型先思考，80 的预算会被 reasoning 吃光，`content` 返回空串；
+  content 空时再退回去看 `reasoning_content`。
+- **不能钉死"当前会话在用的模型"**：实测同一时刻三个 provider 只有一个连得上。
+  正确做法是 `listVisionModels()` 拿到候选后逐个试，谁答得上来用谁。
+
+**3）模型只回答格子编号，不回答坐标。** 提示词让它按行优先编号 0–8 输出
+`{"target":"领带","cells":[2]}`；坐标由程序用 `.geetest_item` 的真实矩形算。实测（真图）：
+`qwen3.8-flash-next-nvfp4` 3.8s 答对 `cells=[2]`，推理过程也在 `reasoning_content` 里。
+
+**4）点击必须是可信事件。** 用 `webContents.debugger` 的 CDP `Input.dispatchMouseEvent`
+（与实测成功那条路一致，`isTrusted`），DevTools 占着调试器时退回 `sendInputEvent`。
+JS 里 `el.click()` 只够打开验证码，过不了极验的行为分析。
+
+**5）按钮文案是「点击这里签到」。** 旧实现只认几个精确文案，所以永远报"没找到签到按钮"。
+现在：只在可点元素里找、含「签到」即候选、带「点击/立即」优先、排除「记录/统计/说明/规则/历史/中心/帮助」。
+
+**6）取证目录。** 落到"需要人工"那一支时先自动留现场：`userData/sign-evidence/<日期-序号>.png` +
+同名 `.txt`（像验证码的节点 + 几何 + 背景图 URL，含所有可点元素的真实文案），只留最近 5 组。
+**自动解验证码的代码必须先有真实 DOM/像素，靠猜一定写错**——这一天的第一版就是照着"拖滑块"写的。
+截图要等弹窗淡入结束再拍，半透明帧白拍一张。
+
+**7）`sign.traffic` 是累计 GiB 数，不是本次获得的字节数。** 按字节除 `1024³` 会显示
+"签到成功，获得 0.00 GiB" 这种假话；现在只说「签到成功，连续 N 天」。
+
+**8）状态必须落盘（任何状态）。** 以前只有 `done` 落盘，重启后界面拿上次成功的旧文案兜底，
+会出现"今天已签到"而接口说没签的矛盾。现在写 `sakuraSigninResult` 时同时写
+`sakuraSigninResultDay`，界面只允许用**今天的**文案兜底，否则显示「今天还没签到」。

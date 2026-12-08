@@ -280,13 +280,39 @@ export async function deleteModel(providerId: string, modelId: string): Promise<
   await removeCompactionOverride(providerId, modelId)
 }
 
-function resolveSecret(value?: string): string | undefined {
+export function resolveSecret(value?: string): string | undefined {
   const raw = value?.trim()
   if (!raw) return undefined
   if (raw.startsWith('!')) return undefined
   const env = raw.match(/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/u)
   if (env) return process.env[env[1]]
   return raw
+}
+
+/** 一个能识图的模型候选（只有标识，不带密钥） */
+export interface VisionCandidate {
+  providerId: string
+  model: string
+}
+
+/**
+ * 列出 models.json 里声明支持图片的模型（pi 用 `input: ['text','image']` 标能力）。
+ *
+ * 为什么要这个而不是“用当前会话在跑的模型”：实测同一时刻三个 provider 可能只有
+ * 一个连得上（另外两个直接连不上），而签到是没人盯着时跑的，不能依赖某个会话的模型已
+ * 加载；调用方应该逐个试，谁答得上来用谁。**别拿模型名推断能不能识图**（量化后缀说不了话）。
+ */
+export async function listVisionModels(): Promise<VisionCandidate[]> {
+  const file = await readModelsFile()
+  const out: VisionCandidate[] = []
+  for (const [providerId, provider] of Object.entries(file.providers || {})) {
+    for (const model of provider.models || []) {
+      if (Array.isArray(model.input) && model.input.includes('image') && model.id) {
+        out.push({ providerId, model: String(model.id) })
+      }
+    }
+  }
+  return out
 }
 
 function probeUrl(baseUrl: string, healthUrl?: string): string {

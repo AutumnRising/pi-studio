@@ -1,25 +1,23 @@
-import { BrowserWindow, Notification, app, session } from 'electron'
+import { BrowserWindow, Notification, app } from 'electron'
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { listVisionModels } from '../modelConfig'
+import { solveGeetestClick } from './geetestClick'
 import type { SakuraSignStatus } from '../../shared/types'
 
 /**
- * 签到必须过 GeeTest：`GET /cgi/v4/user/sign?gt` 会下发 gt/challenge，
- * 没有 validate 的请求会被服务端拒掉。所以这里不存账号密码、也不做验证码识别，
- * 而是把官网登录页塞进一个独立的持久化会话窗口：
- *   - 第一次登录（含验证码）由人完成一次，cookie 存在 persist:sakura 里长期复用
- *   - 之后每天定时静默打开页面、自动点一下「签到」；
- *     遇到滑块就把窗口闪出来 + 系统通知，拖完自动识别并收起
+ * 签到必须过 GeeTest，而且只能走网页：
+ *   - 官方 `api.natfrp.com/v4/user/sign` 实测「仅支持 SESSION 鉴权」，访问密钥连 PHPSESSID
+ *     一起带上也被拒 —— 接口路线是死的，所以不存账号密码、也不走 API 签到；
+ *   - 于是把官网登录页塞进一个独立持久化会话窗口：第一次登录（含验证码）由人完成一次，
+ *     cookie 存在 persist:sakura 里长期复用；之后每天定时静默打开页面、自动点「签到」。
  *
- * 2026-12-08 加了一层优先走的「直接调接口」（见 signViaApi）：实测官方
- * `api.natfrp.com/v4/user/sign` 存在但「仅支持 SESSION 鉴权」（访问密钥会被拒），
- * 而 persist:sakura 里正好有那份登录态——能走成就完全不需要窗口、不需要过滑块。
+ * 2026-12-08 实测：弹出的验证码不是滑块，而是**极验九宫格点选**（「请选中下图中所有的：
+ * <目标小图>」，题目是图片），所以识别交给 geetestClick（模型只回答点哪几格），
+ * 认不出来时才把窗口闪出来 + 系统通知请人点两下。
  */
 const PARTITION = 'persist:sakura'
-const USER_PAGE = 'https://www.natfrp.com/user/'
-/** 官方签到接口（要 SESSION，不吃访问密钥） */
-const SIGN_API = 'https://api.natfrp.com/v4/user/sign'
-/** 点击签到后等验证码/请求完成的时间 */
+const USER_PAGE = 'https://www.natfrp.com/user/'/** 点击签到后等验证码/请求完成的时间 */
 const CLICK_GRACE = 6000
 /** 等人工过验证码的时间：拖完会被轮询发现，不必重新点按钮 */
 const MANUAL_TIMEOUT = 8 * 60_000
@@ -230,7 +228,9 @@ export class SakuraSign {
         partition: PARTITION,
         contextIsolation: true,
         nodeIntegration: false,
-        spellcheck: false
+        spellcheck: false,
+        // 后台节流会让隐藏中的窗口不绘制，识图那条路就只会拍到空图（自动识图必需）
+        backgroundThrottling: false
       }
     })
     win.on('closed', () => {
@@ -328,53 +328,11 @@ export class SakuraSign {
   }
 
   /**
-   * 不开窗口，直接用 persist:sakura 的登录态调官方签到接口。
-   *
-   * 为什么可能成：`api.natfrp.com/v4/user/sign` 实测「仅支持 SESSION 鉴权」——它要的是
-   * 网页登录态而不是访问密钥，而登录态正好存在这个分区里；走成就不需要窗口、不需要滑块。
-   * 为什么可以盲试：失败只是多一个请求，调用方仍会回落到原来的窗口流程。
-   * 不拿响应文案当成功（服务端说成功不等于记了账）：只报「请求成没发出去 + 服务端说了什么」，
-   * 由调用方拿访问密钥查权威状态确认。cookie 值不进任何日志与提示文案。
-   */
-  async signViaApi(): Promise<{ attempted: boolean; detail: string }> {
-    try {
-      // 实测按 api 子域过滤只拿到很少（登录 cookie 很可能是 host-only 只属于 www），
-      // 拿不到 SESSION 就是那句「仅支持 SESSION 鉴权」。所以取 www 那份登录态再发一次：
-      // 头部是我们自己拼的，服务端认不认只试一次就知道，不行就丢掉这条路。
-      const jar = session.fromPartition(PARTITION)
-      const scoped = await jar.cookies.get({ url: SIGN_API })
-      const www = await jar.cookies.get({ url: USER_PAGE })
-      const cookies = scoped.length >= www.length ? scoped : www
-      if (!cookies.length) return { attempted: false, detail: '没有可用的网页登录态' }
-      const names = cookies.map((item) => item.name).slice(0, 4).join(',')
-      const res = await fetch(SIGN_API, {
-        method: 'POST',
-        headers: {
-          accept: 'application/json',
-          origin: 'https://www.natfrp.com',
-          referer: USER_PAGE,
-          cookie: cookies.map((item) => `${item.name}=${item.value}`).join('; ')
-        },
-        signal: AbortSignal.timeout(20_000)
-      })
-      const text = String(await res.text().catch(() => '')).slice(0, 120).replace(/\s+/g, ' ')
-      // cookie 只写名字不写值（值就是凭据，不能出现在界面与日志里）
-      return {
-        attempted: true,
-        detail: ('接口 HTTP ' + res.status + ' cookie:' + names + ' ' + text).slice(0, 200)
-      }
-    } catch (error) {
-      return { attempted: false, detail: error instanceof Error ? error.message : String(error) }
-    }
-  }
-
-  /**
    * 跑一次签到。
    * interactive=true 表示用户点了「立即签到」，窗口一直显示；
    * 定时任务用 false，只有需要人工过验证码时才把窗口闪出来。
-   * hint：接口那条路没走成时传进来的原因，写进状态文案，界面上能看出为什么降级了。
    */
-  async checkin(options: { interactive: boolean; hint?: string }): Promise<SakuraSignStatus> {
+  async checkin(options: { interactive: boolean }): Promise<SakuraSignStatus> {
     if (this.busy) {
       // 定时任务正在等滑块时用户点了「立即签到」：把窗口提到前面就够了
       if (options.interactive) this.raiseWindow()
@@ -383,13 +341,7 @@ export class SakuraSign {
     this.busy = true
     this.stopWatch()
     const win = this.ensureWindow(options.interactive)
-    this.emit({
-      lastTryAt: Date.now(),
-      state: 'running',
-      message: options.hint
-        ? ('接口没签成（' + options.hint.slice(0, 90) + '），改用页面流程…')
-        : '正在检查签到状态…'
-    })
+    this.emit({ lastTryAt: Date.now(), state: 'running', message: '正在检查签到状态…' })
     try {
       await this.loadUserPage(win)
       let state = normalize(await this.readInfo(win))
@@ -432,11 +384,24 @@ export class SakuraSign {
         return this.finish(win, options.interactive)
       }
 
+      // 极验九宫格点选：识图 + 真实点击。最多两轮——答错时极验会直接换题，第二轮拿新题
+      // 再认一次；两轮都不中就交回给人工（下面那条路），不无限重试（极验一个签到动作只给几次机会）。
+      for (let round = 0; round < 2; round += 1) {
+        const solved = await solveGeetestClick(win, await listVisionModels())
+        if (!solved.ok) {
+          if (round === 0) {
+            this.emit({ state: 'running', message: '自动识别没成（' + solved.detail.slice(0, 70) + '）…' })
+          }
+          break
+        }
+        this.emit({ state: 'running', message: '已自动识别：' + solved.detail + '，等待服务端确认…' })
+        if (await this.waitFor(win, (next) => next.signed, 10_000)) {
+          return this.finish(win, options.interactive)
+        }
+      }
+
       // 需要人工过验证码：先取证（截图 + 节点结构），再把窗口闪出来 + 通知，拖完会被轮询捕获
-      const evidence = await this.captureEvidence(
-        win,
-        '需要人工验证码（已点按钮=' + String(clicked) + '）' + (options.hint ? '；' + options.hint : '')
-      )
+      const evidence = await this.captureEvidence(win, '需要人工验证码（已点按钮=' + String(clicked) + '）')
       const ask = clicked ? '需要完成验证码，请在弹出的窗口里拖动滑块' : '没找到签到按钮，请在窗口里手动点一下签到'
       this.callAttention(
         win,
@@ -513,7 +478,9 @@ export class SakuraSign {
       days: done.days,
       traffic: done.traffic,
       lastAt: Date.now(),
-      message: `签到成功${done.traffic ? `，获得 ${(done.traffic / 1024 ** 3).toFixed(2)} GiB` : ''}`
+      // 不写「获得 xx GiB」：接口里的 sign.traffic 是**累计**签到流量（单位 GiB），
+      // 不是本次拿到的字节数 —— 按字节除 1024³ 会显示「获得 0.00 GiB」这种假话。
+      message: done.days ? `签到成功，连续 ${done.days} 天` : '签到成功'
     })
     if (!interactive && !win.isDestroyed()) win.hide()
     return this.status
