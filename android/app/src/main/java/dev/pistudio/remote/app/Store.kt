@@ -562,6 +562,40 @@ class Store(val prefs: Prefs, val api: Api) {
         }
     }
 
+    /**
+     * 菜单里的「重新读取消息」：**强制**再读一次，不做"已经读过就算了"。
+     *
+     * 2026-12-09：这条以前直接调 [enterChat]，而 enterChat 里有一句 `if (state.loadedOnce) return`——
+     * 会话只要打开过就直接返回，只刷了顶部那行上下文占用。从聊天页里点这条时会话必然已经打开，
+     * 所以整件事等于没发生（用户报「怎么感觉没实装」，是对的）。
+     * 为什么另写一个方法而不是把 enterChat 的早返回去掉：那句早返回是"切回来看过的会话不要重复拉一遍"，
+     * 是有意的（每次切换都拉几百条反而卡），要强制重读是另一个动作。
+     * 读完一定要有回执：按钮点了没反应是最容易被当成"没做"的一类（12-07「检查更新点了没反应」同一课）。
+     */
+    fun reloadChat(paneId: String) {
+        val state = chat(paneId)
+        chatPaneId = paneId
+        state.loading = true
+        refreshContext(paneId)
+        scope.launch {
+            try {
+                val (list, cached) = withContext(Dispatchers.IO) { fetchMessages(paneId) }
+                applyMessages(state, list, cached)
+                state.live = withContext(Dispatchers.IO) { api.live(paneId) }
+                state.seenUpdatedAt = maxOf(
+                    panes.firstOrNull { it.id == paneId }?.updatedAt ?: 0L,
+                    state.messages.lastOrNull()?.timestamp ?: 0L
+                )
+                val extra = if (cached > 0) "，本机补回 $cached 条更早的" else ""
+                toast("已重新读取 · ${state.messages.size} 条$extra")
+            } catch (e: Exception) {
+                surface(e)
+            } finally {
+                state.loading = false
+            }
+        }
+    }
+
     fun closeChat() {
         chatPaneId = null
     }

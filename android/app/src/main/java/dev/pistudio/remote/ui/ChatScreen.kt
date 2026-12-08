@@ -1358,7 +1358,7 @@ private fun chatMenu(
     sessionFile: String
 ): Pair<String, List<SheetItem>> {
     val items = ArrayList<SheetItem>()
-    items += SheetItem("重新读取消息") { store.enterChat(paneId) }
+    items += SheetItem("重新读取消息") { store.reloadChat(paneId) }
     if (sessionFile.isNotEmpty()) {
         items += SheetItem("重命名") {
             store.renameTarget = dev.pistudio.remote.app.RenameTarget(
