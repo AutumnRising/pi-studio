@@ -188,17 +188,31 @@ function parseLines(lines: string[], fallbackMtime: number): ParsedSession {
   }
 }
 
+/**
+ * 超过解析上限的会话：上限之外的行不再逐行 JSON.parse（一条工具输出就几百 KB），
+ * 但**必须继续放行 `session_info`**——改名是往文件末尾追加的。
+ * 2026-12-08 实测：一条 37 MB 的会话被截到 14 MB 之后，用户追加的改名一条都读不到，
+ * 侧栏和手机上一直显示「原名 · 回溯 1」，改几次都没反应；同项目里普通大小的会话改名正常。
+ * 截断是为了省解析开销，**不该顺手把改名截掉**。筛行只花一次字符串包含，相对整份读取可忽略。
+ */
+function limitParseLines(lines: string[], size: number): string[] {
+  if (size <= MAX_PARSE_BYTES) return lines
+  let budget = MAX_PARSE_BYTES
+  return lines.filter((line) => {
+    if (line.length <= budget) {
+      budget -= line.length
+      return true
+    }
+    return line.includes('"session_info"')
+  })
+}
+
 async function parseSessionFile(file: string, size: number, mtimeMs: number): Promise<ParsedSession> {
-  let raw = ''
-  if (size <= MAX_PARSE_BYTES) {
-    raw = await readFile(file, 'utf8')
-  } else {
-    const head = await readFile(file, { encoding: 'utf8', flag: 'r' })
-    raw = head.slice(0, MAX_PARSE_BYTES)
-  }
+  // 整份读进来（原来的「只读前 14 MB」其实也是整份读完再切），截断交给 limitParseLines 按行做
+  const raw = await readFile(file, 'utf8')
   const lines = raw.split('\n')
-  // A truncated tail line is expected for oversized files; JSON.parse skips it.
-  const parsed = parseLines(lines, mtimeMs)
+  // 超限文件被切掉的半行 JSON 解析不了，会被自然跳过（这里不额外处理）
+  const parsed = parseLines(limitParseLines(lines, size), mtimeMs)
   parsed.summary.file = file
   if (!parsed.summary.id) parsed.summary.id = basename(file, '.jsonl').split('_').pop() || basename(file)
   return parsed
