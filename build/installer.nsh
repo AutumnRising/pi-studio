@@ -162,10 +162,17 @@
     WinShell::SetLnkAUMI "$newStartMenuLink" "${APP_ID}"
   ${EndIf}
 
-  # 通知 Shell「东西变了」。静默安装（/S，以及应用内的自升级）不会像交互式安装那样
-  # 把 shell 通知发全，实测后果是：快捷方式文件明明建好了（内容与目标都对），开始菜单的
-  # 「所有应用」却还是旧快照，用户以为「升级完找不到 Pi Studio 了」。图标缓存同理。
-  # 只发通知、不重启资源管理器，对正在运行的东西没有影响。
+  # 登记 App Paths。实测（2026-12-08）：开始菜单的「应用」列表要求**快捷方式的目标在可索引位置**。
+  # 同一目录、同一个脚本建的两个快捷方式，目标指向 C:\ 的那个正常出现（带图标、分类是「应用」），
+  # 目标指向 D:\Pi Studio 的那个完全不出现——所以「装在非系统盘」才会「开始菜单里搜不到」。
+  # 补上 App Paths 之后至少能搜到并运行（分类是「命令」，不是带图标的「应用」条目）；
+  # 想进「所有应用」只能装到系统盘的默认位置。别指望靠删快捷方式或刷缓存解决。
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\${PRODUCT_NAME}.exe" "" "$INSTDIR\${PRODUCT_NAME}.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\${PRODUCT_NAME}.exe" "Path" "$INSTDIR"
+
+  # 通知 Shell「东西变了」。静默安装（/S，应用内自升级也是这条路）不会像交互式安装那样把
+  # shell 通知发全；这里只是补一次刷新，**不重启资源管理器**，对正在运行的东西没有影响。
+  # 注：它并不能让上面的「应用」条目出现（那需要目标可索引），别把这个当那条修复。
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   Exec '"$SYSDIR\ie4uinit.exe" -show'
 
