@@ -177,6 +177,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     sakuraSigninLast: 0,
     sakuraSigninLastTry: 0,
     sakuraSigninResult: '',
+    sakuraSigninResultDay: '',
     permissions: { manage: true, files: false, terminal: false }
   }
 }

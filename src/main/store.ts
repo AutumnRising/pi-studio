@@ -40,6 +40,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     sakuraSigninLast: 0,
     sakuraSigninLastTry: 0,
     sakuraSigninResult: '',
+    sakuraSigninResultDay: '',
     // 管理面默认放开（改会话名、切模型、开关技能都只是配置）；
     // 文件与终端是把机器交出去的能力，升级后由用户在电脑上逐项打开
     permissions: { manage: true, files: false, terminal: false }

@@ -1,16 +1,24 @@
-import { BrowserWindow, Notification } from 'electron'
+import { BrowserWindow, Notification, app, session } from 'electron'
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { SakuraSignStatus } from '../../shared/types'
 
 /**
- * 樱花签到必须过 GeeTest：`GET /cgi/v4/user/sign?gt` 会下发 gt/challenge，
+ * 签到必须过 GeeTest：`GET /cgi/v4/user/sign?gt` 会下发 gt/challenge，
  * 没有 validate 的请求会被服务端拒掉。所以这里不存账号密码、也不做验证码识别，
  * 而是把官网登录页塞进一个独立的持久化会话窗口：
  *   - 第一次登录（含验证码）由人完成一次，cookie 存在 persist:sakura 里长期复用
  *   - 之后每天定时静默打开页面、自动点一下「签到」；
  *     遇到滑块就把窗口闪出来 + 系统通知，拖完自动识别并收起
+ *
+ * 2026-12-08 加了一层优先走的「直接调接口」（见 signViaApi）：实测官方
+ * `api.natfrp.com/v4/user/sign` 存在但「仅支持 SESSION 鉴权」（访问密钥会被拒），
+ * 而 persist:sakura 里正好有那份登录态——能走成就完全不需要窗口、不需要过滑块。
  */
 const PARTITION = 'persist:sakura'
 const USER_PAGE = 'https://www.natfrp.com/user/'
+/** 官方签到接口（要 SESSION，不吃访问密钥） */
+const SIGN_API = 'https://api.natfrp.com/v4/user/sign'
 /** 点击签到后等验证码/请求完成的时间 */
 const CLICK_GRACE = 6000
 /** 等人工过验证码的时间：拖完会被轮询发现，不必重新点按钮 */
@@ -71,11 +79,37 @@ const CLICK_SIGN = `(() => {
   return 'no-button'
 })()`
 
+/**
+ * 验证码那一块到底长什么样：把页面上所有像验证码的节点连几何信息一起吐出来。
+ * GeeTest 的 class 名随版本变，不靠猜，先把现场存下来再写自动拖动的代码。
+ */
+const DUMP_CAPTCHA = `(() => {
+  const clsOf = (el) => (typeof el.className === 'string' ? el.className : (el.getAttribute && el.getAttribute('class')) || '')
+  const pick = (el) => {
+    const r = el.getBoundingClientRect()
+    return {
+      tag: el.tagName.toLowerCase(),
+      cls: clsOf(el).slice(0, 120),
+      id: el.id || '',
+      x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+      bg: String(getComputedStyle(el).backgroundImage || '').slice(0, 160),
+      src: String(el.getAttribute && el.getAttribute('src') || '').slice(0, 160),
+      text: (el.textContent || '').replace(/\\s+/g, ' ').slice(0, 40)
+    }
+  }
+  const hit = (el) => /geetest|captcha|slider|slide|verify/i.test(
+    el.tagName + ' ' + clsOf(el) + ' ' + (el.id || '') + ' ' + (el.getAttribute && el.getAttribute('src') || '')
+  )
+  const nodes = Array.prototype.slice.call(document.querySelectorAll('*')).filter(hit).slice(0, 40).map(pick)
+  return JSON.stringify({ url: location.href, hit: nodes.length, nodes: nodes })
+})()`
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function dayKey(date: Date): string {
+/** 形如 2026-12-08；签到状态落盘时用来判「这条文案是不是今天的」 */
+export function dayKey(date: Date): string {
   const y = date.getFullYear()
   const m = String(date.getMonth() + 1).padStart(2, '0')
   const d = String(date.getDate()).padStart(2, '0')
@@ -274,11 +308,43 @@ export class SakuraSign {
   }
 
   /**
+   * 不开窗口，直接用 persist:sakura 的登录态调官方签到接口。
+   *
+   * 为什么可能成：`api.natfrp.com/v4/user/sign` 实测「仅支持 SESSION 鉴权」——它要的是
+   * 网页登录态而不是访问密钥，而登录态正好存在这个分区里；走成就不需要窗口、不需要滑块。
+   * 为什么可以盲试：失败只是多一个请求，调用方仍会回落到原来的窗口流程。
+   * 不拿响应文案当成功（服务端说成功不等于记了账）：只报「请求成没发出去 + 服务端说了什么」，
+   * 由调用方拿访问密钥查权威状态确认。cookie 值不进任何日志与提示文案。
+   */
+  async signViaApi(): Promise<{ attempted: boolean; detail: string }> {
+    try {
+      // 把 URL 交给 cookies.get，让 Chromium 自己按域名规则选 cookie（host-only 的不会发给子域）
+      const cookies = await session.fromPartition(PARTITION).cookies.get({ url: SIGN_API })
+      if (!cookies.length) return { attempted: false, detail: '没有可用的网页登录态' }
+      const res = await fetch(SIGN_API, {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          origin: 'https://www.natfrp.com',
+          referer: USER_PAGE,
+          cookie: cookies.map((item) => `${item.name}=${item.value}`).join('; ')
+        },
+        signal: AbortSignal.timeout(20_000)
+      })
+      const text = String(await res.text().catch(() => '')).slice(0, 160).replace(/\s+/g, ' ')
+      return { attempted: true, detail: `接口 HTTP ${res.status} ${text}`.slice(0, 200) }
+    } catch (error) {
+      return { attempted: false, detail: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /**
    * 跑一次签到。
    * interactive=true 表示用户点了「立即签到」，窗口一直显示；
    * 定时任务用 false，只有需要人工过验证码时才把窗口闪出来。
+   * hint：接口那条路没走成时传进来的原因，写进状态文案，界面上能看出为什么降级了。
    */
-  async checkin(options: { interactive: boolean }): Promise<SakuraSignStatus> {
+  async checkin(options: { interactive: boolean; hint?: string }): Promise<SakuraSignStatus> {
     if (this.busy) {
       // 定时任务正在等滑块时用户点了「立即签到」：把窗口提到前面就够了
       if (options.interactive) this.raiseWindow()
@@ -287,7 +353,13 @@ export class SakuraSign {
     this.busy = true
     this.stopWatch()
     const win = this.ensureWindow(options.interactive)
-    this.emit({ lastTryAt: Date.now(), state: 'running', message: '正在检查签到状态…' })
+    this.emit({
+      lastTryAt: Date.now(),
+      state: 'running',
+      message: options.hint
+        ? ('接口没签成（' + options.hint.slice(0, 90) + '），改用页面流程…')
+        : '正在检查签到状态…'
+    })
     try {
       await this.loadUserPage(win)
       let state = normalize(await this.readInfo(win))
@@ -330,7 +402,12 @@ export class SakuraSign {
         return this.finish(win, options.interactive)
       }
 
-      // 需要人工过验证码：窗口闪出来 + 通知，拖完会被轮询捕获
+      // 需要人工过验证码：先取证（截图 + 节点结构），再把窗口闪出来 + 通知，拖完会被轮询捕获
+      const evidence = await this.captureEvidence(
+        win,
+        '需要人工验证码（已点按钮=' + String(clicked) + '）' + (options.hint ? '；' + options.hint : '')
+      )
+      const ask = clicked ? '需要完成验证码，请在弹出的窗口里拖动滑块' : '没找到签到按钮，请在窗口里手动点一下签到'
       this.callAttention(
         win,
         '樱花签到：需要拖一下滑块',
@@ -338,7 +415,7 @@ export class SakuraSign {
       )
       this.emit({
         state: 'waiting',
-        message: clicked ? '需要完成验证码，请在弹出的窗口里拖动滑块' : '没找到签到按钮，请在窗口里手动点一下签到'
+        message: ask + (evidence ? '（已截图存证 ' + evidence + '）' : '')
       })
       if (await this.waitFor(win, (next) => next.signed, MANUAL_TIMEOUT)) {
         return this.finish(win, options.interactive)
@@ -356,6 +433,45 @@ export class SakuraSign {
       return this.status
     } finally {
       this.busy = false
+    }
+  }
+
+  /**
+   * 把需要人工的那一瞬间留下来：截图 + 像验证码的那些节点（带几何信息）。
+   *
+   * 为什么要取证：自动拖滑块必须知道真实的 DOM 结构与像素位置，而 GeeTest 只在被要求验证码时
+   * 才出现、class 名又随版本变——靠猜写代码会反复错。先留现场，下一轮照着真实数据写。
+   * （用户提的「抓不到就截图去对照验证」就是这个意思。）
+   */
+  private async captureEvidence(win: BrowserWindow, why: string): Promise<string> {
+    try {
+      const dir = join(app.getPath('userData'), 'sign-evidence')
+      mkdirSync(dir, { recursive: true })
+      const stamp = dayKey(new Date()) + '-' + String(Date.now()).slice(-6)
+      // 等窗口真的画出来：隐藏/刚开始时 capturePage 可能拍到空白
+      await delay(600)
+      const image = await win.webContents.capturePage()
+      writeFileSync(join(dir, stamp + '.png'), image.toPNG())
+      const dom = await win.webContents.executeJavaScript(DUMP_CAPTCHA, true).catch((error) => String(error))
+      writeFileSync(join(dir, stamp + '.txt'), why + '\n' + String(dom) + '\n')
+      this.pruneEvidence(dir)
+      return 'sign-evidence/' + stamp + '.png'
+    } catch {
+      // 取证失败不影响签到本身
+      return ''
+    }
+  }
+
+  /** 取证文件只留最近 5 组（一组两个：png + txt） */
+  private pruneEvidence(dir: string): void {
+    try {
+      const stale = readdirSync(dir)
+        .map((name) => ({ name, at: statSync(join(dir, name)).mtimeMs }))
+        .sort((a, b) => b.at - a.at)
+        .slice(10)
+      for (const item of stale) rmSync(join(dir, item.name), { force: true })
+    } catch {
+      // 清理失败无所谓
     }
   }
 

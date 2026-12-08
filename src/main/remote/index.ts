@@ -59,7 +59,7 @@ import {
   looksLikeToken,
   resolveFrpc
 } from './sakura'
-import { SakuraSign } from './sakuraSign'
+import { dayKey, SakuraSign } from './sakuraSign'
 import {
   CloudflaredTunnel,
   downloadCloudflared,
@@ -174,6 +174,7 @@ export class RemoteManager {
     sakuraSigninLast: 0,
     sakuraSigninLastTry: 0,
     sakuraSigninResult: '',
+    sakuraSigninResultDay: '',
     permissions: { manage: true, files: false, terminal: false }
   }
   /** 樱花账号信息与隧道列表，只在设置页打开时刷新，避免每轮状态推送都打 API */
@@ -285,10 +286,16 @@ export class RemoteManager {
     this.sign = new SakuraSign({
       onChange: (status) => {
         this.deps.send('remote:sakura', this.sakuraPanelSync(status))
-        // 签到成功后落盘，重启后界面还能显示上次结果
+        // 任何有文案的状态都要落盘（以前只落 done）：应用重启后内存里的状态是空的，
+        // 界面会拿落盘文案兜底，只落成功就会出现「今天已签到」而接口说没签的矛盾。
+        if (status.message && status.state !== 'idle') {
+          this.config.sakuraSigninResult = status.message
+          this.config.sakuraSigninResultDay = dayKey(new Date())
+          void this.deps.saveSettings({ remote: this.config })
+        }
+        // 签到成功的时间单独记（界面上的「上次成功」只认真正成功过）
         if (status.state === 'done' && status.lastAt !== this.config.sakuraSigninLast) {
           this.config.sakuraSigninLast = status.lastAt
-          this.config.sakuraSigninResult = status.message
           void this.deps.saveSettings({ remote: this.config })
         }
         // 「上次尝试」单独记一份：定时任务失败了也要能在界面上看出来它确实跑过
@@ -466,11 +473,16 @@ export class RemoteManager {
     const path = this.config.sakuraFrpcPath.trim() || bundledFrpc()
     // 账号信息里的签到状态是实时查的，比网页窗口的缓存准，优先用它兜底展示
     const account = this.sakuraAccount
+    // 内存里没有状态时，只允许用**今天的**落盘文案兜底；跨天的旧结果会让人以为今天签过了
+    const stored = this.config.sakuraSigninResultDay === dayKey(new Date()) ? this.config.sakuraSigninResult : ''
     const merged = {
       ...sign,
       lastAt: sign.lastAt || this.config.sakuraSigninLast,
       lastTryAt: sign.lastTryAt || this.config.sakuraSigninLastTry,
-      message: sign.message || this.config.sakuraSigninResult,
+      message:
+        sign.message ||
+        stored ||
+        (account && !account.signed && this.config.sakuraSignin ? '今天还没签到' : ''),
       ...(account
         ? { signedToday: sign.state === 'done' ? sign.signedToday : account.signed, days: account.signDays }
         : {})
@@ -529,8 +541,49 @@ export class RemoteManager {
   async sakuraCheckin(): Promise<SakuraPanel> {
     // 不等整轮跑完：需要拖滑块时可能要好几分钟，按钮不该一直卡在「处理中」
     // 进度靠 onChange → remote:sakura 实时推给界面
-    void this.sign.checkin({ interactive: true })
+    void (async () => {
+      this.sign.touchAttempt()
+      // 先试直接调接口：成了连窗口都不用开；没成再走页面流程，并把原因带过去
+      const hint = await this.attemptApiSign()
+      if (hint) await this.sign.checkin({ interactive: true, hint })
+    })()
     return this.sakuraPanel()
+  }
+
+  /**
+   * 先试「带着网页登录态直接调签到接口」。
+   * 返回空串表示这事已经办完了（不用再开窗口）；返回一句话表示要回落到页面流程。
+   *
+   * 为什么先试它：实测官方 `api.natfrp.com/v4/user/sign` 只认 SESSION（访问密钥会被拒），
+   * 而 persist:sakura 里正好有那份登录态；走成就不需要开网页、不需要过 GeeTest，
+   * 也不依赖某个会话在跑。失败了只是多一个请求，后面的页面流程与以前完全一样。
+   * 为什么以访问密钥查到的状态为准：签没签上只有服务端知道，接口响应文案不算证据。
+   */
+  private async attemptApiSign(): Promise<string> {
+    const token = this.config.sakuraToken.trim()
+    if (!looksLikeToken(token)) return '没有访问密钥，无法确认签到结果'
+    const attempt = await this.sign.signViaApi()
+    if (!attempt.attempted) return attempt.detail
+    try {
+      const account = await fetchAccount(token)
+      this.sakuraAccount = account
+      if (account.signed) {
+        this.sign.markSigned(
+          `已自动签到（直接走接口，没开网页、没过验证码），连续 ${account.signDays} 天`,
+          account.signDays,
+          account.signTraffic
+        )
+        return ''
+      }
+      return attempt.detail
+    } catch (error) {
+      // 确认不了状态就当没成，回落页面流程（比误报成功安全）
+      return (
+        attempt.detail +
+        '；确认状态失败：' +
+        (error instanceof Error ? error.message : String(error)).slice(0, 60)
+      )
+    }
   }
 
   /** 定时签到：先用访问密钥探一次，已签到就不打扰用户、也不弹窗口 */
@@ -551,7 +604,9 @@ export class RemoteManager {
         // API 查不到就退回网页流程
       }
     }
-    await this.sign.checkin({ interactive: false })
+    const hint = await this.attemptApiSign()
+    if (!hint) return
+    await this.sign.checkin({ interactive: false, hint })
   }
 
   async installFrpc(): Promise<{ ok: boolean; error?: string; version?: string }> {

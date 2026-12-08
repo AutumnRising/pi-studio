@@ -473,6 +473,11 @@ export interface RemoteConfig {
   /** 最近一次签到的结果文案 */
   sakuraSigninResult: string
   /**
+   * 上面那份文案是哪天写的（YYYY-MM-DD）。
+   * 界面重启后内存里的状态是空的，会拿落盘文案兜底：不记天就会把上周的「今天已签到」当成今天的。
+   */
+  sakuraSigninResultDay: string
+  /**
    * 手机端能做什么。默认只放开管理面，文件与终端要用户在电脑上显式打开：
    * 手机丢了相当于把整台机器的执行权一起丢了，所以不默认全开。
    */
