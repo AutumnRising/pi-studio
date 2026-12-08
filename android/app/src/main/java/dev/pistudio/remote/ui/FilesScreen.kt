@@ -134,9 +134,9 @@ fun FilesScreen() {
         PiTopBar(
             title = if (list?.path.isNullOrEmpty()) "文件" else basename(list?.path ?: ""),
             subtitle = list?.path?.ifEmpty { "选择项目" } ?: "",
-            onBack = if (list?.parent?.isNotEmpty() == true) {
-                { store.loadFiles(list.parent) }
-            } else null,
+            // 只要打开了目录就必须能回去。以前只在「子目录」画返回箭头，项目根给的是 null——
+            // 而项目根恰恰是最容易停住的地方：那儿既没箭头，系统返回又没接上，直接退出整个应用。
+            onBack = if (list?.path.isNullOrEmpty()) null else {{ store.filesUp() }},
             actions = {
                 if (list?.path.isNullOrEmpty()) {
                     IconText(Icons.Filled.Add, "绑定磁盘文件夹", { store.dirPicker = true })

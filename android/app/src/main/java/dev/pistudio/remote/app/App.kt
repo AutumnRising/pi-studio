@@ -78,14 +78,18 @@ fun AppRoot() {
                 val dirPicker = store.dirPicker
                 // 二级页（用量/技能/设置/编辑器）不该再看到底部 tab，返回键也应当一层层退
                 val detail = store.mePage.isNotEmpty() || store.fileContent != null
+                // 文件页选了目录时，返回必须先往上一层——以前没有这一档，
+                // 在文件页按返回会直接退出整个应用（用户报的就是这个）。
+                val inFiles = store.tab == "files" && store.filesPath.isNotEmpty()
                 BackHandler(
-                    enabled = drawer.isOpen || dirPicker || detail
+                    enabled = drawer.isOpen || dirPicker || detail || inFiles
                 ) {
                     when {
                         drawer.isOpen -> scope.launch { drawer.close() }
                         dirPicker -> store.dirPicker = false
                         store.fileContent != null -> store.closeFile()
-                        else -> store.mePage = ""
+                        store.mePage.isNotEmpty() -> store.mePage = ""
+                        inFiles -> store.filesUp()
                     }
                 }
                 when {

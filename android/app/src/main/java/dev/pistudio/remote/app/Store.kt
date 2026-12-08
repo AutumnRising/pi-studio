@@ -965,6 +965,30 @@ class Store(val prefs: Prefs, val api: Api) {
         }
     }
 
+    /**
+     * 文件页的「往上一层」。返回 true 表示这次返回被用掉了，别再往上传（否则就直接退出应用）。
+     * 顺序：正在看文件 → 回列表；否则去上一级目录；已经在项目根 → 取消选择，回到「选择项目」。
+     * 上一级用的是服务端给的 parent——它在项目根返回空（服务端用 samePath 判过界），
+     * 所以这里既不自己拼路径，也不会越出项目；服务端语义变了只有一处要跟着改。
+     */
+    fun filesUp(): Boolean {
+        if (fileContent != null) {
+            closeFile()
+            return true
+        }
+        val list = fileList
+        if (filesPath.isEmpty() || list == null) return false
+        val up = list.parent
+        return if (up.isNotEmpty()) {
+            loadFiles(up)
+            true
+        } else {
+            fileList = null
+            filesPath = ""
+            true
+        }
+    }
+
     fun openFile(path: String) {
         scope.launch {
             fileLoading = true
