@@ -693,12 +693,10 @@ private fun buildChatItems(
     flush()
 
     val out = ArrayList<ChatItem>()
-    // 速率也算「live 还在」：解码/预填充的 token 数要到 message_end 才有，生成结束后
-    // text/thinking/tools/streaming 全空，若只看它们，带 speeds 的 live 状态不会传给任何
-    // TurnBlock，速率永远上不了屏。把 hasSpeeds 加进去，最后一轮头部才能显示本轮速率。
-    val hasSpeeds = live.speeds.decode > 0 || live.speeds.prefill > 0
+    // 生成中才挂 live：正文/思考/工具/流式标志任一非空。生成结束后（全空 + streaming=false）
+    // 不再挂 Live 项——速率已改到顶部上下文行常驻显示（见 ChatState.lastSpeeds），聊天流里不重复。
     val liveOn = live.text.isNotEmpty() || live.thinking.isNotBlank() ||
-        live.tools.isNotEmpty() || live.streaming || hasSpeeds
+        live.tools.isNotEmpty() || live.streaming
     if (liveOn) {
         // 正文是本轮最新的东西，排在最底下（reverseLayout 的 index 0 侧）
         if (live.text.isNotEmpty()) out += ChatItem.Stream(live.text)
@@ -706,10 +704,7 @@ private fun buildChatItems(
         if (last is ChatItem.Turn) {
             // 生成中的这一步并进本轮头部，不另起一行（否则会出现两个「正在工作」）
             groups[groups.size - 1] = ChatItem.Turn(last.steps, live)
-        } else if (live.thinking.isNotBlank() || live.tools.isNotEmpty() || live.streaming || hasSpeeds) {
-            // hasSpeeds 必须进条件：生成刚结束的那几秒，最后一条已是助手带正文的回复
-            // （有文字 → 不是 step → 归成 Single 而非 Turn），live 又只剩 speeds。
-            // 之前只认 thinking/tools/streaming，速率行会被整个丢掉，用户永远看不到。
+        } else if (live.thinking.isNotBlank() || live.tools.isNotEmpty() || live.streaming) {
             out += ChatItem.Live(live)
         }
     }
@@ -796,20 +791,6 @@ private fun TurnBlock(
                 style = Pi.Caption,
                 color = Pi.Text3,
                 maxLines = 1
-            )
-        }
-        // 速率：解码/预填充的 token 数要到 message_end 才有（rpc 模式流式期间拿不到），
-        // 所以生成中通常是 0，**生成刚结束的那几秒**才有值（桌面端会把最终速率再广播一次，
-        // 并多保留 6 秒）。因此不能只在 working 时显示，否则用户永远看不到。
-        if (live != null && (live.speeds.decode > 0 || live.speeds.prefill > 0)) {
-            val sp = ArrayList<String>()
-            if (live.speeds.decode > 0) sp += "解码 ${String.format(Locale.US, "%.0f", live.speeds.decode)} tok/s"
-            if (live.speeds.prefill > 0) sp += "预填充 ${String.format(Locale.US, "%.0f", live.speeds.prefill)} tok/s"
-            Text(
-                sp.joinToString(" · "),
-                style = Pi.Caption,
-                color = Pi.Text3,
-                modifier = Modifier.padding(start = 18.dp, top = 1.dp)
             )
         }
         if (open) {
@@ -973,13 +954,6 @@ private fun LiveHeader(live: dev.pistudio.remote.net.LiveState, paneId: String) 
                 Spacer(Modifier.width(8.dp))
                 Text("正在生成", style = Pi.Small, color = Pi.Text3)
             }
-        }
-        // 实时速率（桌面端 3 秒一报）：解码 = 输出 token/s，预填充 = 输入 token/s
-        if (live.speeds.decode > 0 || live.speeds.prefill > 0) {
-            val parts = mutableListOf<String>()
-            if (live.speeds.decode > 0) parts += "解码 ${String.format(Locale.US, "%.0f", live.speeds.decode)} tok/s"
-            if (live.speeds.prefill > 0) parts += "预填充 ${String.format(Locale.US, "%.0f", live.speeds.prefill)} tok/s"
-            Text(parts.joinToString(" · "), style = Pi.Caption, color = Pi.Text3)
         }
     }
 }
