@@ -162,5 +162,12 @@
     WinShell::SetLnkAUMI "$newStartMenuLink" "${APP_ID}"
   ${EndIf}
 
+  # 通知 Shell「东西变了」。静默安装（/S，以及应用内的自升级）不会像交互式安装那样
+  # 把 shell 通知发全，实测后果是：快捷方式文件明明建好了（内容与目标都对），开始菜单的
+  # 「所有应用」却还是旧快照，用户以为「升级完找不到 Pi Studio 了」。图标缓存同理。
+  # 只发通知、不重启资源管理器，对正在运行的东西没有影响。
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  Exec '"$SYSDIR\ie4uinit.exe" -show'
+
   Pop $0
 !macroend
