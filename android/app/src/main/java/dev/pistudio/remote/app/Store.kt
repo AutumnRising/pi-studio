@@ -656,14 +656,15 @@ class Store(val prefs: Prefs, val api: Api) {
     // —— 本机缓存 ——
 
     /**
-     * 缓存的分组键：`电脑地址 + 会话文件路径`。
-     * 带上电脑地址是因为重新配对很常见 —— 只按会话路径分的话，
-     * 换一台电脑（用户名碰巧一样、路径撞了）会把两台电脑的对话混在一起。
+     * 本机记录的分组键：**就是会话文件路径本身**。
+     * 2026-12-08 改：以前是「电脑地址 + 路径」，理由是不让两台电脑的同名路径混在一起——
+     * 方向对，选错了身份：地址是**会变的**（重连、换隧道、换端口都会变），一变整份本机记录
+     * 就查不到了，用户「明明收到过却翻不到」。现在把身份放进文件内部（文件头记路径，
+     * 认领时再按消息指纹核对），键里不再出现地址。见 [SessionCache] 的注释。
      */
-    private fun cacheKeyOf(paneId: String): String {
-        val file = panes.firstOrNull { it.id == paneId }?.sessionFile ?: ""
-        return if (file.isEmpty()) "" else prefs.baseUrl + "|" + file
-    }
+    private fun cacheKeyOf(paneId: String): String =
+        panes.firstOrNull { it.id == paneId }?.sessionFile ?: ""
+
 
     /** 服务端列表 + 本机缓存合并（读写文件，调用方要在 IO 线程里） */
     private fun mergeCache(paneId: String, fresh: List<Msg>): Pair<List<Msg>, Int> =
