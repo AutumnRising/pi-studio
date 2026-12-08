@@ -14,9 +14,10 @@ import {
   Send,
   Slash,
   Sparkles,
-  Square
+  Square,
+  X
 } from 'lucide-react'
-import type { Pane } from '../../lib/view-types'
+import type { DraftImage, Pane } from '../../lib/view-types'
 import type { ModelInfo, SkillInfo } from '@shared/types'
 import type { CommandSpec } from '../../lib/commands'
 import { commandSections, flattenSections, recordCommandUse } from '../../lib/commands'
@@ -33,6 +34,7 @@ const AT_TOKEN = /(^|\s)@([^\s@]*)$/u
 
 export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
   const setDraft = useApp((s) => s.setDraft)
+  const setDraftImages = useApp((s) => s.setDraftImages)
   const sendPrompt = useApp((s) => s.sendPrompt)
   const interruptAndSend = useApp((s) => s.interruptAndSend)
   const stopPane = useApp((s) => s.stopPane)
@@ -323,7 +325,7 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
       if (filteredSkills.length) pickSkill(filteredSkills[Math.min(skillIndex, filteredSkills.length - 1)])
       return
     }
-    if (!pane.draft.trim()) return
+    if (!canSend) return
     // 命令卡住时，普通 steer 要等它跑完才送到模型，这里用「打断 + 插话」保证立刻生效
     if (streaming && runningBash) void interruptAndSend(pane.id, pane.draft)
     else void sendPrompt(pane.id, pane.draft)
@@ -388,6 +390,83 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
     return false
   }
 
+  /*
+   * 图片附件：粘贴、从资源管理器拖进来，两者走同一个入口。
+   * 上限与手机端一致（最多 4 张、单张 8MB、总共 16MB）——模型侧本来就有上限，
+   * 超限只会被丢弃或拒收，不如这里就挡住并说清楚。
+   */
+  const MAX_IMAGES = 4
+  const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+  const MAX_TOTAL_BYTES = 16 * 1024 * 1024
+  const ALLOWED_IMAGES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+  const pendingImages = pane.pendingImages
+  const canSend = Boolean(pane.draft.trim()) || pendingImages.length > 0
+
+  const readImage = (file: File): Promise<DraftImage | null> =>
+    new Promise((resolve) => {
+      const reader = new FileReader()
+      reader.onload = () => {
+        const text = String(reader.result || '')
+        const comma = text.indexOf(',')
+        // readAsDataURL 给的是 data:image/png;base64,xxx，pi 只要逗号后面那段
+        resolve({
+          id: crypto.randomUUID(),
+          name: file.name || '粘贴的图片',
+          mimeType: file.type,
+          data: comma >= 0 ? text.slice(comma + 1) : '',
+          bytes: file.size
+        })
+      }
+      reader.onerror = () => resolve(null)
+      reader.readAsDataURL(file)
+    })
+
+  const addImages = async (files: File[]): Promise<void> => {
+    const accepted: File[] = []
+    let total = pendingImages.reduce((sum, image) => sum + image.bytes, 0)
+    for (const file of files) {
+      if (!ALLOWED_IMAGES.includes(file.type)) {
+        toast('warning', `还不支持 ${file.type || '这种格式'}，可以发 PNG / JPG / WebP / GIF`)
+        continue
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        toast('warning', `这张图 ${(file.size / 1048576).toFixed(1)} MB，单张最多 8 MB`)
+        continue
+      }
+      if (pendingImages.length + accepted.length >= MAX_IMAGES) {
+        toast('warning', `一条消息最多 ${MAX_IMAGES} 张图`)
+        break
+      }
+      if (total + file.size > MAX_TOTAL_BYTES) {
+        toast('warning', '一条消息的图片总共不超过 16 MB')
+        break
+      }
+      total += file.size
+      accepted.push(file)
+    }
+    if (!accepted.length) return
+    const read = await Promise.all(accepted.map(readImage))
+    const images = read.filter((image): image is DraftImage => image !== null && image.data.length > 0)
+    if (!images.length) {
+      toast('error', '读不到这张图')
+      return
+    }
+    setDraftImages(pane.id, [...pendingImages, ...images])
+  }
+
+  /** 只接图片：没有图片时一行都不挡，文字粘贴交给浏览器自己 */
+  const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>): void => {
+    const files: File[] = []
+    for (const item of Array.from(event.clipboardData?.items ?? [])) {
+      if (item.kind !== 'file' || !item.type.startsWith('image/')) continue
+      const file = item.getAsFile()
+      if (file) files.push(file)
+    }
+    if (!files.length) return
+    event.preventDefault()
+    void addImages(files)
+  }
+
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     if (pickerKey(event)) return
     if (event.key === 'Escape') {
@@ -441,7 +520,18 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
   return (
     <div className="composer-region">
       <div className="composer-wrap">
-        <div className="composer">
+        <div
+          className="composer"
+          onDragOver={(event) => {
+            if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) event.preventDefault()
+          }}
+          onDrop={(event) => {
+            const files = Array.from(event.dataTransfer?.files ?? []).filter((file) => file.type.startsWith('image/'))
+            if (!files.length) return
+            event.preventDefault()
+            void addImages(files)
+          }}
+        >
           {pane.queue.steering.length + pane.queue.followUp.length > 0 && (
             <div className="composer-queue">
               <span className="chip accent">已排队 {pane.queue.steering.length + pane.queue.followUp.length} 条</span>
@@ -457,13 +547,30 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
                 className="text-btn"
                 title="不打断，等这条命令结束后再送达"
                 onClick={() => {
-                  if (!pane.draft.trim()) return
+                  if (!canSend) return
                   void sendPrompt(pane.id, pane.draft)
                   closePickers()
                 }}
               >
                 只排队
               </button>
+            </div>
+          )}
+          {pendingImages.length > 0 && (
+            <div className="composer-images">
+              {pendingImages.map((image) => (
+                <div className="composer-image" key={image.id} title={`${image.name} · ${(image.bytes / 1024).toFixed(0)} KB`}>
+                  <img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name} />
+                  <button
+                    type="button"
+                    aria-label="移除这张图片"
+                    onClick={() => setDraftImages(pane.id, pendingImages.filter((item) => item.id !== image.id))}
+                  >
+                    <X size={10} />
+                  </button>
+                </div>
+              ))}
+              <span className="faint">随下一条消息发送 · 可以直接粘贴或把图片拖进来</span>
             </div>
           )}
           <textarea
@@ -474,9 +581,10 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
                 ? '命令执行中 · 回车先停下这一轮，再把消息交给 Pi…'
                 : streaming
                   ? '输入消息，作为插话发送给 Pi…'
-                  : '输入消息…  @ 调用技能，/ 调用指令'
+                  : '输入消息…  @ 调用技能，/ 调用指令，图片直接粘贴'
             }
             onChange={(event) => onChange(event.target.value)}
+            onPaste={onPaste}
             onKeyDown={onKeyDown}
             spellCheck={false}
           />
@@ -594,7 +702,7 @@ export function Composer({ pane }: { pane: Pane }): React.JSX.Element {
               className="send-btn"
               title={runningBash ? '停下当前这一轮并发送' : streaming ? '发送插话' : '发送'}
               onClick={submit}
-              disabled={!pane.draft.trim()}
+              disabled={!canSend}
             >
               <Send size={14} />
             </button>

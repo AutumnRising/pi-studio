@@ -18,6 +18,14 @@
   -webkit-app-region: no-drag;
 }
 
+/*
+ * 会话标签栏必须显式要回点击：整条标题栏是窗口拖拽区（drag），而标签是 div 不是 button，
+ * 默认会被拖拽区把 mousedown 吃掉——表现就是「标签看得到但点不动、也切不过去」。
+ */
+.titlebar-tabs {
+  -webkit-app-region: no-drag;
+}
+
 .titlebar-left {
   display: flex;
   align-items: center;

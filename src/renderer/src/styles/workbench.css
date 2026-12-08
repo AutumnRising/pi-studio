@@ -972,6 +972,46 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+/* 待发送的图片：输入框上方一排缩略图，右上角 × 移除（只在内存里，发成功就清） */
+.composer-images {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px 0;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.composer-image {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  overflow: hidden;
+  background: var(--bg-elevated, var(--bg));
+}
+.composer-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.composer-image button {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  cursor: pointer;
+}
 .tool-abort {
   flex: none;
   padding: 1px 6px;

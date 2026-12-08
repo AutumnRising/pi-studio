@@ -24,6 +24,11 @@ function CtxTab({ pane }: { pane: Pane }): React.JSX.Element {
   const compactPane = useApp((s) => s.compactPane)
   const stats = pane.stats
   const ctx = stats?.contextUsage
+  // 上一条回答的平均速率（每条消息算一次，算出来后一直留到下一条）
+  const speedParts: string[] = []
+  if (pane.speeds && pane.speeds.decode > 0) speedParts.push(`解码 ${Math.round(pane.speeds.decode)} tok/s`)
+  if (pane.speeds && pane.speeds.prefill > 0) speedParts.push(`预填充 ${Math.round(pane.speeds.prefill)} tok/s`)
+  const speedText = speedParts.join(' · ')
 
   return (
     <>
@@ -60,16 +65,18 @@ function CtxTab({ pane }: { pane: Pane }): React.JSX.Element {
             </span>
           </div>
           <Meter percent={ctx?.percent} />
-          {pane.speeds && (pane.speeds.decode > 0 || pane.speeds.prefill > 0) && (
-            <div className="kv">
-              <span className="k">速率</span>
-              <span className="v">
-                {pane.speeds.decode > 0 ? `解码 ${Math.round(pane.speeds.decode)} tok/s` : ''}
-                {pane.speeds.decode > 0 && pane.speeds.prefill > 0 ? ' · ' : ''}
-                {pane.speeds.prefill > 0 ? `预填充 ${Math.round(pane.speeds.prefill)} tok/s` : ''}
-              </span>
-            </div>
-          )}
+          {/* 行一直在：这跟上面「上下文」一样是用量面板，没测到就显示 —。
+              以前整行只在“有值的那 6 秒”里存在，用户从来碰不上（速度只可能出现在一条
+              回答刚结束的瞬间），所以改成：不隐藏、值也不定时清。 */}
+          <div className="kv">
+            <span className="k">速率</span>
+            <span
+              className="v"
+              title="上一条回答的速率：解码 = 输出 token ÷（首个字 → 本条结束）；预填充 = 输入 token ÷（请求 → 首个字）。生成中不会出现新值，因为 token 计数只在一条消息结束时才返回。"
+            >
+              {speedText || '—'}
+            </span>
+          </div>
           <button className="btn outline sm" style={{ width: '100%', justifyContent: 'center' }} onClick={() => void compactPane(pane.id)}>
             <Layers size={12} /> 压缩上下文
           </button>

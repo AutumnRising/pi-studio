@@ -78,6 +78,22 @@ export interface PendingUi {
   notifyType?: string
 }
 
+/**
+ * 输入框里待发送的图片（粘贴/拖入/选的）。
+ *
+ * 只在内存里：不写盘、不进任何持久化（一张截图的 base64 能到几 MB，
+ * 存进会话或设置只会把文件撑肥），发送成功就清掉，发送失败会放回输入框。
+ * data 是纯 base64（不带 data: 前缀）：pi 要的正是这个字段，缩略图自己拼 data URL。
+ */
+export interface DraftImage {
+  id: string
+  name: string
+  mimeType: string
+  data: string
+  /** 解码后的字节数（用来挡超限，不是 base64 的长度） */
+  bytes: number
+}
+
 export interface Pane {
   id: string
   projectId: string
@@ -103,6 +119,8 @@ export interface Pane {
   thinkingLevels: string[]
   stats?: SessionStats
   draft: string
+  /** 待发送的图片，随下一条消息一起交给 pi（只在发送成功后清空） */
+  pendingImages: DraftImage[]
   queue: { steering: string[]; followUp: string[] }
   pendingUi?: PendingUi
   startedAt: number

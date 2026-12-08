@@ -125,7 +125,14 @@ function parseLines(lines: string[], fallbackMtime: number): ParsedSession {
     if (entry.type === 'session_info') {
       if (typeof entry.name === 'string' && entry.name.trim()) {
         title = entry.name.trim()
-        named = true
+        /*
+         * 只有「本文件自己起的名」才算用户命名。
+         * 2026-12-08 实测：所有回溯分支都没编号，根因是回溯沿 parentId 复制链路时把源会话的
+         * 命名条目一起带进了新文件（那个文件 12-08 创建，名字却写着 12-07、还在文件中间），
+         * 于是每个分支都被当成「用户手动命名过」而跳过编号。名字的时间早于本会话创建时间
+         * 的就是继承来的，不算重命名；用户真的改名是事后追加，时间一定不早于创建。
+         */
+        named = !(Number.isFinite(ts) && ts < createdAt)
       }
       continue
     }
@@ -505,8 +512,11 @@ export async function forkSession(request: SessionForkRequest): Promise<SessionF
     cwd: header.cwd ?? '',
     parentSession: source
   }
-  // 不写 session_info：标题由 listSessions 按族动态编号，源会话改名或删除其他分支后能跟着变
-  const lines = [JSON.stringify(nextHeader), ...chain.map((entry) => JSON.stringify(entry))]
+  // 不写 session_info：标题由 listSessions 按族动态编号，源会话改名或删除其他分支后能跟着变。
+  // 链路里的命名条目也要剔掉：它是源会话的名字，带进新文件会让这个分支看起来「被手动命名过」，
+  // 从此永远不参与自动编号（就是上面那个 bug 的另一半）。
+  const body = chain.filter((entry) => entry.type !== 'session_info')
+  const lines = [JSON.stringify(nextHeader), ...body.map((entry) => JSON.stringify(entry))]
   await writeFile(newFile, `${lines.join('\n')}\n`, 'utf8')
 
   const prompt = request.role === 'user' ? textOf(target.message?.content).trim() : ''

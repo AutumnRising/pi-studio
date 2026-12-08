@@ -18,7 +18,7 @@ import type {
   SkillInfo,
   UsageReport
 } from '@shared/types'
-import type { AppRoute, ChatMessage, Pane, PaneLayout, PendingUi, SessionStats, ToolState } from '../lib/view-types'
+import type { AppRoute, ChatMessage, DraftImage, Pane, PaneLayout, PendingUi, SessionStats, ToolState } from '../lib/view-types'
 import { extractText, extractThinking, extractToolCalls, nextPaneColor, pathKey, truncate, uid } from '../lib/utils'
 import { imageBlocksOf } from '../lib/images'
 import { isLocalEndpoint } from '../lib/endpoint'
@@ -112,6 +112,8 @@ interface AppState {
   closePane: (id: string) => Promise<void>
   setLayout: (layout: PaneLayout) => void
   setDraft: (paneId: string, draft: string) => void
+  /** 设置输入框里待发送的图片（添加/删掉缩略图都走这里，只有一个入口好追） */
+  setDraftImages: (paneId: string, images: DraftImage[]) => void
   sendPrompt: (paneId: string, text: string) => Promise<void>
   /** 停掉当前这一轮（含正在跑的命令），再把这句作为新一轮发给模型 */
   interruptAndSend: (paneId: string, text: string) => Promise<void>
@@ -206,6 +208,7 @@ function makePane(project: Project, index: number, title?: string, sessionFile?:
     models: [],
     thinkingLevels: ['off'],
     draft: '',
+    pendingImages: [],
     queue: { steering: [], followUp: [] },
     startedAt: Date.now(),
     activityAt: Date.now(),
@@ -862,6 +865,11 @@ export const useApp = create<AppState>((set, get) => ({
 
   setLayout: (layout) => set({ layout }),
 
+  setDraftImages: (paneId, images) =>
+    set((state) => ({
+      panes: state.panes.map((p) => (p.id === paneId ? { ...p, pendingImages: images } : p))
+    })),
+
   setDraft: (paneId, draft) =>
     set((state) => ({
       panes: state.panes.map((p) => (p.id === paneId ? { ...p, draft } : p))
@@ -869,8 +877,13 @@ export const useApp = create<AppState>((set, get) => ({
 
   sendPrompt: async (paneId, text) => {
     const pane = get().panes.find((p) => p.id === paneId)
-    if (!pane || !text.trim()) return
+    const pendingImages = pane?.pendingImages ?? []
+    // 允许「只有图、没文字」的发送：粘一张截图直接问，是最常见的用法
+    if (!pane || (!text.trim() && pendingImages.length === 0)) return
     const trimmed = text.trim()
+    const imageDataUrls = pendingImages.map((image) => `data:${image.mimeType};base64,${image.data}`)
+    // 带图时超时给宽一点：本地模型要先处理图片，30 秒不够（与手机端同口径）
+    const promptTimeout = pendingImages.length ? 90_000 : 30_000
     const appended = !pane.streaming
     const localId = uid('local')
     set((state) => ({
@@ -884,21 +897,38 @@ export const useApp = create<AppState>((set, get) => ({
               messages: appended
                 ? [
                     ...p.messages,
-                    { id: localId, role: 'user' as const, text: trimmed, timestamp: Date.now() }
+                    {
+                      id: localId,
+                      role: 'user' as const,
+                      text: trimmed,
+                      // 本地先把自己的图块画出来（ImageGrid 读 data URL），不用等回读会话文件
+                      images: imageDataUrls.length ? imageDataUrls : undefined,
+                      timestamp: Date.now()
+                    }
                   ]
                 : p.messages,
-              title: p.title === '新对话' ? truncate(trimmed, 44) : p.title
+              // 只有图没有文字时不拿空串当标题
+              title: p.title === '新对话' && trimmed ? truncate(trimmed, 44) : p.title,
+              pendingImages: []
             }
           : p
       )
     }))
     try {
       const command: Record<string, unknown> = { type: 'prompt', message: trimmed }
+      // 图片块直接交给 pi（与手机端同一形态：{type:'image', data, mimeType}）
+      if (pendingImages.length) {
+        command.images = pendingImages.map((image) => ({
+          type: 'image',
+          data: image.data,
+          mimeType: image.mimeType
+        }))
+      }
       // pi 只在「自己确实在跑」时才看 streamingBehavior：空闲时忽略，忙时按 steer 排队。
       // 这里始终带上，避免渲染层 streaming 状态比 pi 慢半拍时被 "already processing" 拒掉，
       // 也不至于被重试逻辑降级成 followUp（那要等整轮跑完才投递）。
       command.streamingBehavior = 'steer'
-      let response = await window.piStudio.pi.command(paneId, command, 30_000)
+      let response = await window.piStudio.pi.command(paneId, command, promptTimeout)
       // 渲染层的 streaming 可能和 pi 的真实状态错开（agent_end 与 agent_settled 之间、
       // 或者刚中止还在收尾），这时 pi 直接以 "Agent is already processing" 拒掉消息。
       // 这不是故障：补上 streamingBehavior 重发一次，让它排在当前回合之后。
@@ -906,7 +936,7 @@ export const useApp = create<AppState>((set, get) => ({
         response = await window.piStudio.pi.command(
           paneId,
           { ...command, streamingBehavior: 'followUp' },
-          30_000
+          promptTimeout
         )
         if (response.success) get().toast('info', 'agent 仍在处理上一条消息，这条已排队')
       }
@@ -923,6 +953,8 @@ export const useApp = create<AppState>((set, get) => ({
                 ...p,
                 messages: appended ? p.messages.filter((m) => m.id !== localId) : p.messages,
                 draft: p.draft || trimmed,
+                // 图片不能丢：重新粘一张截图比重新打一遍字麻烦得多
+                pendingImages: p.pendingImages.length ? p.pendingImages : pendingImages,
                 status: p.streaming ? p.status : 'idle',
                 error: undefined
               }
@@ -1315,16 +1347,10 @@ export const useApp = create<AppState>((set, get) => ({
         // 助手消息一完成就回读统计：工具还在执行时，上下文占用也能立刻反映这条回答
         if (msg.role === 'assistant') {
           void refreshPaneStats(paneId)
-          // 速率再留 6 秒后清掉，跟主进程/手机端一致：刚结束这几秒用户才看得到「本轮 解码 xx tok/s」
-          const existing = speedsClearTimers.get(paneId)
-          if (existing) clearTimeout(existing)
-          speedsClearTimers.set(
-            paneId,
-            setTimeout(() => {
-              patchPane((p) => ({ ...p, speeds: { decode: 0, prefill: 0 } }))
-              speedsClearTimers.delete(paneId)
-            }, 6000)
-          )
+          // 速率**不清零、不超时**：token 计数只在 message_end 的 usage 里给，一条消息算一次，
+          // 生成中永远是 0。以前“再留 6 秒就清掉”加上下一条消息归零，等于这个值只在
+          // 用户看不到的那几秒里存在过（手机端同一个问题，改成粘住最后一次才能看见）。
+          // 界面要区分“在生成”请看运行态提示，不是看这里有没有数。
         }
         break
       }
@@ -1665,11 +1691,10 @@ const liveContextAt = new Map<string, number>()
  * startAt = message_start（预填充计时起点），firstAt = 首个 delta 到达（解码计时起点）。
  * 解码速度的权威数据在 message_end 的 usage.output，所以生成中 decode 一直是 0，
  * 生成刚结束的那几秒才有值；prefill = usage.input /（firstAt - startAt）。
+ * 算出来后**一直保留到下一条消息算出新值**（不定时清零），否则界面永远抓不到它。
  */
 const speedsStartAt = new Map<string, number>()
 const speedsFirstAt = new Map<string, number>()
-/** 速率展示完后的清理定时器：生成结束后再留 6 秒，跟手机端/主进程一致 */
-const speedsClearTimers = new Map<string, ReturnType<typeof setTimeout>>()
 /** 统计回读去重：同一 pane 同时只跑一个请求，期间的新请求合并成一次补跑 */
 const statsRefreshing = new Set<string>()
 const statsRefreshQueued = new Set<string>()
