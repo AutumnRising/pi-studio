@@ -1127,7 +1127,7 @@ function RemoteCard(): React.JSX.Element {
             <div className="label">
               <div className="t">自动签到</div>
               <div className="d">
-                到点先用访问密钥查一次状态，今天已经签过就静默跳过、不弹窗；需要过验证码时会把窗口闪到最前并发系统通知，拖一下滑块就完成。
+                到点先用访问密钥查一次状态，今天已经签过就静默跳过、不弹窗；验证码会由本机模型识别并自动点选，认不出时才把窗口闪到最前并发系统通知，按提示点几下就完成。
               </div>
               <div className="d">
                 {config.sakuraSignin

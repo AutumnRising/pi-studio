@@ -160,7 +160,7 @@ export class SakuraSign {
   private timer: NodeJS.Timeout | null = null
   /** 精确到点的单次定时器；30 秒的 ticker 只当兜底（休眠/改时间） */
   private kick: NodeJS.Timeout | null = null
-  /** 超时后仍然盯着窗口：用户晚一点拖完滑块也能被记上 */
+  /** 超时后仍然盯着窗口：用户晚一点把验证码做完也能被记上 */
   private watch: NodeJS.Timeout | null = null
   /** 下一次定时执行的时间戳；0 表示没排（开关关着） */
   private nextAt = 0
@@ -334,7 +334,7 @@ export class SakuraSign {
    */
   async checkin(options: { interactive: boolean }): Promise<SakuraSignStatus> {
     if (this.busy) {
-      // 定时任务正在等滑块时用户点了「立即签到」：把窗口提到前面就够了
+      // 定时任务正在等人工验证码时用户点了「立即签到」：把窗口提到前面就够了
       if (options.interactive) this.raiseWindow()
       return this.status
     }
@@ -402,11 +402,11 @@ export class SakuraSign {
 
       // 需要人工过验证码：先取证（截图 + 节点结构），再把窗口闪出来 + 通知，拖完会被轮询捕获
       const evidence = await this.captureEvidence(win, '需要人工验证码（已点按钮=' + String(clicked) + '）')
-      const ask = clicked ? '需要完成验证码，请在弹出的窗口里拖动滑块' : '没找到签到按钮，请在窗口里手动点一下签到'
+      const ask = clicked ? '需要完成验证码，请在弹出的窗口里点出符合目标的格子' : '没找到签到按钮，请在窗口里手动点一下签到'
       this.callAttention(
         win,
-        '樱花签到：需要拖一下滑块',
-        clicked ? '签到窗口已经打开，拖完滑块会自动完成' : '窗口里没找到签到按钮，请手动点一下签到'
+        '樱花签到：需要人工完成验证码',
+        clicked ? '签到窗口已经打开，按提示点选格子后会自动完成' : '窗口里没找到签到按钮，请手动点一下签到'
       )
       this.emit({
         state: 'waiting',
@@ -434,7 +434,7 @@ export class SakuraSign {
   /**
    * 把需要人工的那一瞬间留下来：截图 + 像验证码的那些节点（带几何信息）。
    *
-   * 为什么要取证：自动拖滑块必须知道真实的 DOM 结构与像素位置，而 GeeTest 只在被要求验证码时
+   * 为什么要取证：自动解验证码必须知道真实的 DOM 结构与像素位置，而 GeeTest 只在被要求验证码时
    * 才出现、class 名又随版本变——靠猜写代码会反复错。先留现场，下一轮照着真实数据写。
    * （用户提的「抓不到就截图去对照验证」就是这个意思。）
    */
@@ -486,7 +486,7 @@ export class SakuraSign {
     return this.status
   }
 
-  /** 超时后继续盯 30 分钟：窗口还在、用户晚点拖完滑块，也能自动记账 */
+  /** 超时后继续盯 30 分钟：窗口还在、用户晚点把验证码做完，也能自动记账 */
   private startWatch(win: BrowserWindow): void {
     this.stopWatch()
     const deadline = Date.now() + 30 * 60_000
