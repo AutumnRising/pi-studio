@@ -33,17 +33,20 @@ export function sessionConfirm(session: SessionSummary): ConfirmSpec {
   }
 }
 
-/** 删除项目（含项目文件夹与全部会话）：两步确认，第一步为说明，第二步才执行。 */
+/**
+ * 删除项目 = 解除关联：删掉侧栏条目与该项目关联的会话记录（进回收站）。
+ * 项目文件夹不会被删除——所以每一步都要把这一点写清楚，两步确认第一步为说明。
+ */
 export function projectConfirm(project: Project, count: number, step: 1 | 2): ConfirmSpec {
   if (step === 1) {
     return {
       title: `删除项目「${project.name}」？`,
-      description: '将一并删除项目文件夹与该项目下的全部会话记录，并移入系统回收站。',
+      description: '只删除这个项目在 Pi Studio 里的记录与它关联的会话，文件夹本身不会被删除。',
       details: [
-        { label: '项目文件夹', value: project.path },
-        { label: '会话记录', value: `${count} 个` }
+        { label: '项目文件夹（保留）', value: project.path },
+        { label: '会话记录', value: `${count} 个 · 移入回收站` }
       ],
-      note: '删除后无法在 Pi Studio 中恢复；归档的项目也可以在这里删除。',
+      note: '只想暂时看不到它：用「归档项目」，归档不会删除任何会话。',
       confirmLabel: '继续',
       tone: 'default'
     }
@@ -52,10 +55,10 @@ export function projectConfirm(project: Project, count: number, step: 1 | 2): Co
     title: '二次确认：删除项目',
     description: `真的要删除「${project.name}」吗？`,
     details: [
-      { label: '项目文件夹', value: project.path },
-      { label: '会话记录', value: `${count} 个` }
+      { label: '项目文件夹（保留）', value: project.path },
+      { label: '会话记录', value: `${count} 个 · 移入回收站` }
     ],
-    note: '项目文件夹与全部会话记录都会移入系统回收站。',
+    note: '文件夹和里面的文件原样留在磁盘上；会话记录进系统回收站，可以从回收站找回。',
     confirmLabel: '删除项目',
     confirmIcon: <Trash2 size={12} />,
     tone: 'danger'

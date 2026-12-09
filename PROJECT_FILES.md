@@ -81,13 +81,13 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 | `remote/mobile.html` | 移动端单页（经 `?raw` 打进主进程，无需单独构建）：配对/登录、会话抽屉（已打开 + 历史会话搜索/点开 +「＋ 新建」项目选择）、消息流（**自带轻量 markdown 渲染**：标题/列表/引用/分隔线/链接/GFM 表格/代码块，表格列少撑满、列多横向滚动；图片走 `imageSrc` → `/api/local-image` 读本机文件、点开看大图）、思考折叠、工具 chip、token/费用、图片缩略图、输入区图片选择（相册/相机，最多 4 张，预览与逐张移除，发送时转 base64 走 `/api/prompt.images`）、SSE 实时流（被链路缓冲时自动降级为 2 秒轮询 state + live + messages）、发送/中断/**生成中补充消息**（有内容时输入框上方出现「当前生成中」提示条：`排队发送` = 带 `queue:true` 不打断、让 pi 在当前工具批次后读；`打断再发` = 带 `interrupt:true` 先 abort 再发；空输入时只留停止）、扩展请求底部弹层、抽屉底部「检查更新」（`/api/update`，只展示版本）与 Android 上的「下载手机安装包」（`/app.apk`）、断线重连与 401 退回登录；深色模式跟随系统，处理安全区与软键盘 | 由 `remote/server.ts` 在 `/` 返回 | `remote/server.ts` |
 | `promptEnhance.ts` | 增强提示词：把改写要求写入临时 system prompt 文件，启动一次性 `pi -p` 子进程（`--no-session --no-tools --no-extensions --no-skills --no-mcp --no-context-files --no-prompt-templates --thinking off`，可带 `--model`）做纯文本改写；草稿经 **stdin** 传入避免 Windows 转义，90 秒超时并按进程树清理，临时目录用后删除；输出去掉代码围栏与「增强后：」前缀，连接拒绝 / 无模型 / 401 转成中文提示 | `prompt:enhance` | `Composer.tsx`（`enhanceDraft`）、`piManager.ts`（`resolvePiExecutable`）、`store.ts`（`piCommand`） |
 | `store.ts` | Pi Studio 自己的持久化：`settings.json`、`projects.json`（userData 目录），原子写入、默认值、项目增删改 | `settings:*`、`projects:*` | `index.ts`、`useApp.ts` |
-| `paths.ts` | 解析 pi 相关路径：`PI_CODING_AGENT_DIR`、sessions 目录、models/settings/mcp 文件；`assertInside` 路径越界校验；`projectNameFromPath`；`pathKey`（路径比较归一化）、`assertDeletableProjectPath`（删除项目前的安全校验：拒绝根目录/主目录/Pi 数据目录/应用目录） | 被 files/sessions/config 使用 | `files.ts` 的安全边界 |
+| `paths.ts` | 解析 pi 相关路径：`PI_CODING_AGENT_DIR`、sessions 目录、models/settings/mcp 文件；`assertInside` 路径越界校验；`projectNameFromPath`；`pathKey`（路径比较归一化）。（原来的 `assertDeletableProjectPath` 已删：删除项目不再动文件夹，那道闸门没有保护对象了） | 被 files/sessions/config 使用 | `files.ts` 的安全边界 |
 | `files.ts` | 目录列举（目录优先）、文本读取（2 MB 上限、二进制 NUL 嗅探、可选 root 边界校验）、写入 | `files:list-dir/read/write` | `Explorer`、`FileViewer`、`Composer` 的附件插入路径 |
 | `terminal.ts` | `TerminalManager`：按 id 管理 `cmd.exe /Q /K`（Windows）或 `$SHELL -l`，统一切 UTF-8，转发 stdout/stderr 与退出码 | `terminal:create/write/kill` + `terminal:data/exit` | `BottomPanel` |
 
 > 会话与项目的归属按 `paths.pathKey()`（统一分隔符、去尾斜杠、Windows 忽略大小写）判定；`sessions:list` 默认返回全量会话，由侧栏在渲染层按 cwd 分组，避免“只有选中项目才有会话”。
 
-> 安全约定：所有 IPC handler 都先校验 `trusted(event)`（只接受本应用窗口）；文件读写可传 root 做越界保护。删除项目/会话统一走 `shell.trashItem` 移入系统回收站（不直接 unlink），删除项目前还会经过 `assertDeletableProjectPath`。界面上删除单个会话只需一次确认，删除项目或会话文件夹才要求两次确认。
+> 安全约定：所有 IPC handler 都先校验 `trusted(event)`（只接受本应用窗口）；文件读写可传 root 做越界保护。删除项目/会话统一走 `shell.trashItem` 移入系统回收站（不直接 unlink）。「删除项目」只删该项目的会话记录（校验必须位于 pi 会话目录且是 `.jsonl`）与侧栏条目，**不删除项目文件夹**（项目常常是随手选的已有目录，删掉会误删用户原本的东西）。界面上删除单个会话只需一次确认，删除项目或会话文件夹才要求两次确认。
 
 > 图片协议：主进程注册 `pi-image` 自定义协议（`registerSchemesAsPrivileged` + `protocol.handle`），只读磁盘图片；地址必须是 `pi-image://local/?p=<encodeURIComponent(绝对路径)>`——写成 `pi-image:///E:/...` 时 `E:` 会被当成 host。渲染进程 CSP 白名单为 `img-src 'self' data: blob: pi-image: http: https:`。
 
@@ -144,7 +144,7 @@ React 组件 → useApp(zustand action) → window.piStudio.* (preload)
 | `components/TitleBar.tsx` | 无边框标题栏：**最左侧固定侧边栏开关**（`sidebarCollapsed` 决定图标与高亮，侧栏收起后仍可点开）、文件/编辑/视图/帮助下拉菜单、会话标签页（颜色点 + 关闭）、Token/上下文百分比胶囊、压缩按钮、面板与主题开关、最小化/最大化/关闭 |
 | `components/Switch.tsx` | 统一开关按钮（`role="switch"`、`aria-checked`、`disabled`、`size=sm/md`）。总开关关闭时子开关 `checked` 仍取自身状态，仅置为 `disabled`，用于表达「关闭总开关不改变子开关状态」 |
 | `components/ActivityRail.tsx` | 56px 左侧活动栏：π 标识、路由导航（首页/工作台/历史/能力/提示词设置/模型/设置；**不显示会话数量角标**）、命令面板入口、下载入口、头像 |
-| `components/Sidebar.tsx` | 侧栏：品牌头（搜索入口）、新建对话、**技能与插件内联树**（点击不再跳转：原地展开「技能 / 插件 / MCP」三类，每类可继续折叠；类别行有总开关，条目行有单个开关，总开关关闭时子开关变灰不可操作但保留原状态）、按项目分组的历史会话（运行中/已打开/历史标签、展开更多）、资源管理器、底部统计与 pi 版本；项目行「…」菜单提供**重命名 / 归档 / 删除项目**（归档一次确认、删除两步确认），会话行悬停出现**重命名 / 会话工具 / 删除会话**按钮（已开启自定义工具的会话常驻紫色扳手），重命名复用 `RenameDialog`，点击扳手在行旁弹出 `SessionToolsPopover`；**项目行、会话行、已归档行都支持右键菜单**（新建对话 / 重命名 / 打开文件夹 / 复制路径 / 归档 / 删除，会话另有会话工具与在文件夹中显示），复制统一走 `clipboard:write`；底部「已归档」分组可展开并恢复或删除；树底部保留「打开能力中心」入口；**不自带收起按钮**（统一由标题栏左上角控制） |
+| `components/Sidebar.tsx` | 侧栏：品牌头（搜索入口）、新建对话、**技能与插件内联树**（点击不再跳转：原地展开「技能 / 插件 / MCP」三类，每类可继续折叠；类别行有总开关，条目行有单个开关，总开关关闭时子开关变灰不可操作但保留原状态）、按项目分组的历史会话（运行中/已打开/历史标签、展开更多）、资源管理器、底部统计与 pi 版本；项目行「…」菜单提供**重命名 / 归档 / 删除项目**（归档一次确认；删除两步确认，且只解除关联——删该项目关联的会话记录与侧栏条目，不删文件夹），会话行悬停出现**重命名 / 会话工具 / 删除会话**按钮（已开启自定义工具的会话常驻紫色扳手），重命名复用 `RenameDialog`，点击扳手在行旁弹出 `SessionToolsPopover`；**项目行、会话行、已归档行都支持右键菜单**（新建对话 / 重命名 / 打开文件夹 / 复制路径 / 归档 / 删除，会话另有会话工具与在文件夹中显示），复制统一走 `clipboard:write`；底部「已归档」分组可展开并恢复或删除；树底部保留「打开能力中心」入口；**不自带收起按钮**（统一由标题栏左上角控制） |
 | `components/PageHeader.tsx` | 次级页面头部：返回、标题、居中导航（含「提示词设置」）、搜索与主题按钮 |
 | `components/Explorer.tsx` | 懒加载目录树（`files.listDir`），文件类型图标，点击打开 `FileViewer`；节点右键提供「打开/展开、在文件管理器中显示、复制完整路径、刷新此目录」；同时被侧栏与右侧面板复用 |
 | `components/Workbench.tsx` | 工作台容器：根据 `layout`（single/columns/rows/grid）渲染可见 pane（优先当前激活），空态引导与最近会话，底部面板与右侧面板 |

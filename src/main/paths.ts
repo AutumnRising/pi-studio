@@ -1,6 +1,6 @@
 import { app } from 'electron'
 import { homedir } from 'node:os'
-import { join, resolve, relative, isAbsolute, sep, parse } from 'node:path'
+import { join, resolve, relative, isAbsolute, sep } from 'node:path'
 
 export function userDataDir(): string {
   return app.getPath('userData')
@@ -57,32 +57,7 @@ export function pathKey(input: string) {
   return process.platform === 'win32' ? path.toLowerCase() : path
 }
 
-/**
- * 删除项目前的安全闸门：拒绝磁盘根目录、用户主目录、应用自身目录，
- * 以及任何“包含受保护数据”或“位于受保护目录内”的路径。
- */
-export function assertDeletableProjectPath(input: string): void {
-  const target = resolve(input)
-  const root = parse(target).root
-  if (pathKey(target) === pathKey(root)) throw new Error('不能删除磁盘根目录')
-  const home = homedir()
-  if (pathKey(target) === pathKey(home)) throw new Error('不能删除用户主目录')
-
-  // 目标目录包含这些目录时，删除会连带毁掉 Pi 的数据或应用自身
-  const mustStayOutside = [home, piAgentDir(), userDataDir()]
-  for (const dir of mustStayOutside) {
-    if (isPathInside(dir, target)) {
-      throw new Error(`该目录包含受保护的数据（${dir}），已拒绝删除`)
-    }
-  }
-  // 不允许删除 Pi 数据目录或应用目录内部的内容
-  for (const dir of [piAgentDir(), userDataDir()]) {
-    if (isPathInside(target, dir)) {
-      throw new Error(`该路径位于受保护目录内（${dir}），已拒绝删除`)
-    }
-  }
-  const appPath = app.getAppPath()
-  if (pathKey(target) === pathKey(appPath) || isPathInside(appPath, target)) {
-    throw new Error('不能删除 Pi Studio 自身所在的目录')
-  }
-}
+// 这里原本有个 assertDeletableProjectPath（删除项目前拒绝磁盘根目录 / 用户主目录 /
+// Pi 数据目录 / 应用自身目录）。2026-12-09 起「删除项目」不再动项目文件夹，
+// 那道闸门就没有保护对象了，所以删掉；现在要守的是「会话文件必须真的在 pi 的
+// 会话目录里」——见 index.ts 的 projects:delete。

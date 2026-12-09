@@ -209,7 +209,7 @@ export function Sidebar(): React.JSX.Element {
 
   const confirmAction = async (): Promise<void> => {
     if (!pending) return
-    // 只有删除项目（文件夹）需要二次确认；归档与单会话删除一次确认即可
+    // 只有删除项目需要二次确认（它删的是关联 + 该项目全部会话记录，不动文件夹）；归档与单会话删除一次确认即可
     if (pending.kind === 'project' && step === 1) {
       setStep(2)
       return

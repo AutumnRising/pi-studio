@@ -58,7 +58,7 @@ import { RemoteManager } from './remote'
 import { listDir, readTextFile, writeTextFile } from './files'
 import { TerminalManager } from './terminal'
 import { destroyTray, ensureTray } from './tray'
-import { assertDeletableProjectPath, isPathInside, pathKey, piSessionsDir, piSettingsFile, projectNameFromPath } from './paths'
+import { isPathInside, pathKey, piSessionsDir, piSettingsFile, projectNameFromPath } from './paths'
 
 let mainWindow: BrowserWindow | null = null
 let piManager: PiManager
@@ -418,12 +418,16 @@ function registerIpc(): void {
     const projects = await getProjects()
     const project = projects.find((p) => p.id === id)
     if (!project) throw new Error('项目不存在')
-    // 二次确认在渲染进程完成；这里再做一次路径安全校验，防止误删关键目录
-    assertDeletableProjectPath(project.path)
-
+    // 「删除项目」只解除关联：删掉侧栏里的项目条目 + 该项目关联的会话记录。
+    // **项目文件夹永远不动**：项目常常是随手选的已有目录，把它移进回收站会连带毁掉
+    // 用户原本的东西（2026-12-09 改，原来的行为是连文件夹一起回收）。
     const sessionFiles = (await listSessions(project.path)).map((s) => s.file)
-    // 先移项目文件夹：失败则整体中止，避免只删了会话留下空项目
-    await shell.trashItem(project.path)
+    // 会话记录只应该在 pi 的会话目录里；出现别处的路径说明数据不对，宁可不删
+    for (const file of sessionFiles) {
+      if (!isPathInside(file, piSessionsDir()) || !file.toLowerCase().endsWith('.jsonl')) {
+        throw new Error('只能删除 pi 会话目录内的 .jsonl 记录')
+      }
+    }
     let trashedSessions = 0
     for (const file of sessionFiles) {
       try {

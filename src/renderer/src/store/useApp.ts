@@ -673,7 +673,7 @@ export const useApp = create<AppState>((set, get) => ({
       void get().refreshCapabilities()
       get().toast(
         'success',
-        `已删除项目 ${project?.name ?? ''}：文件夹与 ${result.trashedSessions} 个会话已移入回收站`
+        `已删除项目 ${project?.name ?? ''}：${result.trashedSessions} 个会话移入回收站，项目文件夹未删除`
       )
     } catch (error) {
       get().toast('error', `删除项目失败：${error instanceof Error ? error.message : String(error)}`)

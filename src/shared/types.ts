@@ -978,7 +978,10 @@ export interface WindowApi {
     rename: (id: string, name: string) => Promise<Project[]>
     /** 归档/恢复：只影响侧栏显示，不动文件夹与会话 */
     archive: (id: string, archived: boolean) => Promise<Project[]>
-    /** 删除项目：项目文件夹与该项目下所有会话文件移入回收站 */
+    /**
+     * 删除项目：只移除侧栏里的项目条目，并把该项目关联的会话记录移入回收站。
+     * **不动项目文件夹**（2026-12-09：项目常常是随手选的已有目录，删掉会误删用户的东西）。
+     */
     delete: (id: string) => Promise<DeleteProjectResult>
   }
   sessions: {
