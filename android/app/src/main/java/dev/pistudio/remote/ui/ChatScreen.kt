@@ -450,8 +450,6 @@ private fun AssistantBlock(
             .fillMaxWidth()
             .combinedClickable(onClick = {}, onLongClick = onLong)
     ) {
-        // 摘要行只给**真的多步**的过程用（两个工具以上）；单步的不占行，
-        // 收在正文下面那个小小的「思考」上，想看再展开。
         val thinking = message.thinking
         val usage = if (message.input > 0 || message.output > 0) {
             "↑${fmtTokens(message.input)} ↓${fmtTokens(message.output)}" +
@@ -459,9 +457,15 @@ private fun AssistantBlock(
         } else ""
         val meta = listOf(clock(message.timestamp), usage).filter { it.isNotEmpty() }.joinToString(" ")
         val multiStep = message.tools.size >= 2
-        if (multiStep) {
-            StepRow(thinking, message.tools, key = "m:" + message.id, meta = meta)
-            if (message.text.isNotBlank()) Spacer(Modifier.height(8.dp))
+        // 有思考就必须给入口，不管这条调了几个工具（2026-12-10 修「回答一出，前面的思考就看不见了」）。
+        // 原来这里要求「≥2 个工具」才渲染折叠块，而「是不是中间步骤」的判据是「有没有正文」
+        // （isStepMessage）：两条线不一致，于是**凡是带正文的回答**——想一句直接答、或想一句再跑一个命令——
+        // 一落库就没有任何地方能看思考；而生成中走的是 live 那条路径，它只看 thinking 非空，照样看得见。
+        // 单工具时故意不传 tools：那次调用仍然单独显示在下面，不在折叠块里重复一遍。
+        val hasThinking = thinking.isNotBlank()
+        if (multiStep || hasThinking) {
+            StepRow(thinking, if (multiStep) message.tools else emptyList(), key = "m:" + message.id, meta = meta)
+            if (message.text.isNotBlank() || message.images.isNotEmpty()) Spacer(Modifier.height(8.dp))
         }
         if (message.text.isNotEmpty()) {
             MarkdownBody(message.text, projectPath, onImage, onLong)
@@ -486,17 +490,20 @@ private fun AssistantBlock(
                 }
             }
         }
-        // 回复下面不再挂「思考」入口：思考只在折叠块里按步看，正文行保持干净
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(clock(message.timestamp), style = Pi.Caption)
-            if (usage.isNotEmpty()) {
-                Spacer(Modifier.width(8.dp))
-                Text(usage, style = Pi.Caption)
+        // 回复下面不挂「思考」入口：入口统一在上面那一行。上面那一行存在时，时间与 token 已经写在它的右边，
+        // 这里就不再写一遍（否则同一条消息的「12:58 ↑30 ↓976」会出现两次）。
+        if (!(multiStep || hasThinking)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(clock(message.timestamp), style = Pi.Caption)
+                if (usage.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(usage, style = Pi.Caption)
+                }
             }
         }
     }
