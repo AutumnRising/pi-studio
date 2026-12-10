@@ -396,7 +396,7 @@ export class SakuraSign {
         }
         this.emit({ state: 'running', message: '已自动识别：' + solved.detail + '，等待服务端确认…' })
         if (await this.waitFor(win, (next) => next.signed, 10_000)) {
-          return this.finish(win, options.interactive)
+          return this.finish(win, options.interactive, `验证码已自动识别：${solved.detail}`)
         }
       }
 
@@ -470,7 +470,13 @@ export class SakuraSign {
     }
   }
 
-  private async finish(win: BrowserWindow, interactive: boolean): Promise<SakuraSignStatus> {
+  /**
+   * @param note 这次验证码是怎么过的（空 = 没弹验证码）。**必须写进最终文案**：
+   *   取证文件只在「要人工」那条路写，自动识别成功时磁盘上什么都不留，而中间那句
+   *   「已自动识别…」又会被这里的 done 文案覆盖掉——于是事后连「今天有没有弹验证码、
+   *   是不是模型答的」都问不出来（2026-12-10 用户问这句时，唯一线索是耗时 49 秒，不可信）。
+   */
+  private async finish(win: BrowserWindow, interactive: boolean, note = ''): Promise<SakuraSignStatus> {
     const done = normalize(await this.readInfo(win))
     this.emit({
       state: 'done',
@@ -480,7 +486,10 @@ export class SakuraSign {
       lastAt: Date.now(),
       // 不写「获得 xx GiB」：接口里的 sign.traffic 是**累计**签到流量（单位 GiB），
       // 不是本次拿到的字节数 —— 按字节除 1024³ 会显示「获得 0.00 GiB」这种假话。
-      message: done.days ? `签到成功，连续 ${done.days} 天` : '签到成功'
+      // 末尾接上验证码的经过：这条文案会落盘到 settings.remote.sakuraSigninResult，
+      // 是事后唯一能回答「这次是模型识的图吗」的地方。
+      message:
+        (done.days ? `签到成功，连续 ${done.days} 天` : '签到成功') + (note ? ` · ${note}` : '')
     })
     if (!interactive && !win.isDestroyed()) win.hide()
     return this.status
@@ -498,7 +507,7 @@ export class SakuraSign {
       void this.readInfo(win).then((info) => {
         if (!normalize(info).signed) return
         this.stopWatch()
-        void this.finish(win, false)
+        void this.finish(win, false, '验证码由人工完成')
       })
     }, 60_000)
   }
