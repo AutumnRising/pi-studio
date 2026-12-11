@@ -121,15 +121,23 @@ function installed() {
 /** 内嵌手机包是哪一版——装完必须核对，桌面端 /app.apk 与「检查更新」读的就是它 */
 function bundledApk(asarPath) {
   if (!fs.existsSync(asarPath)) return null
-  try {
-    // 直接用仓库里的 @electron/asar，不走 npx（npx 会去网上找包，离线就拼不回）
-    const asar = createRequire(import.meta.url)('@electron/asar')
-    const raw = asar.extractFile(asarPath, 'resources/pi-studio-remote.apk.json').toString('utf8')
-    const meta = JSON.parse(raw)
-    return `${meta.versionName}(${meta.versionCode}) 构建于 ${new Date(meta.builtAt).toLocaleString('zh-CN', { hour12: false })}`
-  } catch {
-    return null
+  // 直接用仓库里的 @electron/asar，不走 npx（npx 会去网上找包，离线就拼不回）
+  const asar = createRequire(import.meta.url)('@electron/asar')
+  // **必须重试**：安装器刚写完 app.asar 的那一两秒里读它会失败（文件还在刷盘/还被安装器拿着），
+  // 2026-12-11 装 0.1.27 时就是这样报了一次「内嵌手机包 读不到」，而 30 秒后同一段代码读得好好的（3.0.29/44）。
+  // 「读不到」不等于「没打包进去」：这里把它当暂时性错误，别报成异常——否则每次装机都会多出一条假故障。
+  let lastError = null
+  for (let i = 0; i < 10; i += 1) {
+    try {
+      const raw = asar.extractFile(asarPath, 'resources/pi-studio-remote.apk.json').toString('utf8')
+      const meta = JSON.parse(raw)
+      return `${meta.versionName}(${meta.versionCode}) 构建于 ${new Date(meta.builtAt).toLocaleString('zh-CN', { hour12: false })}`
+    } catch (e) {
+      lastError = e
+      spawnSync('powershell', ['-NoProfile', '-Command', 'Start-Sleep -Milliseconds 1500'], { windowsHide: true })
+    }
   }
+  return `读不到（${lastError ? String(lastError.message).slice(0, 40) : '未知原因'}；重试 10 次仍失败）`
 }
 
 const before = installed()
