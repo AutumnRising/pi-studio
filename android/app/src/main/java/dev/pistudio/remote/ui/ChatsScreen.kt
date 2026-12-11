@@ -84,8 +84,17 @@ fun ChatsScreen(onPick: () -> Unit = {}) {
                     basename(it.cwd).lowercase().contains(needle)
             }
         }
-        val groups = remember(sessions) { sessions.groupBy { it.cwd } }
         val openPanes = store.panes
+        // 同一个会话不要在两处各出现一次：已经在「打开的对话」里的那条，就从项目分组里去掉。
+        // 判据是会话文件路径（长按菜单 `sessionMenu` 认的也是它，两边必须同一把尺子）；
+        // 路径先统一分隔符再裁尾部斜杠、统一大小写，空路径（还没落盘的新对话）不参与去重。
+        // 不丢功能：打开项的长按菜单（`paneMenu`）本来就含重命名/删除/在电脑上关闭窗口。
+        // 搜索时同样去重——那条会话在上方「打开的对话」里照样能看到，出现两遍只会更乱。
+        fun pathKey(p: String): String = p.replace('\\', '/').trimEnd('/').lowercase()
+        val openFiles = openPanes.map { pathKey(it.sessionFile) }.filter { it.isNotEmpty() }.toSet()
+        val groups = remember(sessions, openFiles) {
+            sessions.filterNot { pathKey(it.file) in openFiles }.groupBy { it.cwd }
+        }
 
         LazyColumn(
             Modifier
