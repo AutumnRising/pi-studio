@@ -1,5 +1,9 @@
 package dev.pistudio.remote.app
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -105,6 +109,17 @@ class Store(val prefs: Prefs, val api: Api) {
         // 服务端每 15 秒一条 `: ping` 心跳，静默阈值必须大于它，否则永远判成「要降级轮询」
         const val IDLE_TO_POLL_MS = 40_000L
         const val TICK_MS = 5_000L
+        /**
+         * 距最后一次**成功同步**超过这么久就是掉线。
+         * 判据不能是「某次请求抛错」：两个循环一旦停摆（例如有一次 onStart 没补上），
+         * 根本不会有请求、也不会有异常，界面就会一直停在最后一次成功的样子上——
+         * 2026-12-11 用户报「一直是轮询模式」查到底就是这里（前台 60 秒：服务端 0 连接、App 0 日志、没崩）。
+         */
+        const val STALLED_MS = 60_000L
+        /** 看门狗间隔：要比 STALLED_MS 短，掉线后用户还没动手就该先被拉回来 */
+        const val WATCHDOG_MS = 15_000L
+        /** 真没网时轮询每 5 秒都失败一条，日志不能跟着每分钟刷 12 条 */
+        const val ERR_LOG_GAP_MS = 60_000L
     }
 
     // —— 连接与全局 ——
@@ -180,6 +195,11 @@ class Store(val prefs: Prefs, val api: Api) {
     private var eventJob: Job? = null
     private var tickerJob: Job? = null
     private var lastEventAt = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var watchdogOn = false
+    private var lastErrLogAt = 0L
+    /** 只是**诊断**用：回调说自己在前台/后台。判据不信它（这次塌掉的正是它），但两者对不上时要知道 */
+    private var toldForeground = false
 
     fun chat(paneId: String): ChatState = chats.getOrPut(paneId) { ChatState(paneId) }
 
@@ -200,6 +220,8 @@ class Store(val prefs: Prefs, val api: Api) {
             return
         }
         connected = true
+        toldForeground = true
+        startWatchdog()
         // 回到前台：网络可能已经换了（WiFi ↔ 4G），池里那些半开连接只会让每个请求都先等满超时
         api.evictConnections()
         refreshState()
@@ -211,10 +233,84 @@ class Store(val prefs: Prefs, val api: Api) {
     }
 
     fun stop() {
+        toldForeground = false
         eventJob?.cancel()
         tickerJob?.cancel()
         eventJob = null
         tickerJob = null
+    }
+
+    /**
+     * 掉线（含「两个循环停摆」）：曾经成功同步过、但已经 [STALLED_MS] 没有任何一次成功同步。
+     * 两处状态行（顶栏 `syncLabel()` 与「我的」页）都问这一个，别再各写一套判据。
+     * 从没成功过时不算掉线（那种情况顶栏已有「同步中…」的说法，别两处各说一半）。
+     *
+     * **必须由看门狗写回，不能留给界面现算**：Compose 只在状态变化时重组，而「已经很久没同步成功」
+     * 恰恰没有任何状态在变——光读 `currentTimeMillis()`，那一行会永远停在第一次算出来的结果上。
+     * （2026-12-11 先写成 `fun stalled(): Boolean` 的一版，实测根本不会自己改口，才改成现在这样。）
+     */
+    var stalledUi by mutableStateOf(false)
+        private set
+
+    private fun computeStalled() {
+        val stale = connected && lastSyncAt > 0L && System.currentTimeMillis() - lastSyncAt > STALLED_MS
+        if (stalledUi != stale) stalledUi = stale
+    }
+
+    /**
+     * 状态行读这个（别只读 `stalledUi`）。两半各管一头：
+     * `stalledUi` 让「没有任何状态变化」的停摆也能自己变红（只能由自检写回来）；
+     * 后半段读 `lastSyncAt` = 订阅它，于是**任何一次成功同步都会立刻把红色去掉**，不用等下一轮自检。
+     */
+    fun showStalled(): Boolean = stalledUi && System.currentTimeMillis() - lastSyncAt > STALLED_MS
+
+    /**
+     * 看门狗。**不能拿 onStart/onStop 当「该不该在跑」的唯一事实来源**：这次线上查到的故障就是
+     * `stop()` 取消了两个 job、而配套的 `start()` 一直没来——唯一的重启入口在那个回调里，
+     * 于是 App 永久不轮询、不重连、不报错（所有失败路径都要求「请求真的发出去了」）。
+     * 「我现在可见吗」改问自己的任务列表（`getAppTasks`）：真的在后台时它说不不可见，
+     * 所以不会把「后台省电停掉」这条设计好的路径误判成「该拉起」——那条要保持原样。
+     */
+    private fun startWatchdog() {
+        if (watchdogOn) return
+        watchdogOn = true
+        mainHandler.postDelayed(object : Runnable {
+            override fun run() {
+                try {
+                    computeStalled()
+                    if (prefs.paired && eventJob?.isActive != true) {
+                        if (taskVisible()) {
+                            android.util.Log.w("pi-remote", "看门狗：任务可见却没有事件流，重新拉起连接")
+                            api.evictConnections()
+                            startEventLoop()
+                        } else if (toldForeground) {
+                            // 两边对不上（回调说在前台，任务说不可见）：不猜，只留痕——
+                            // 这次的教训就是「没有痕」比「多一条日志」贵得多
+                            logOncePerMinute("看门狗：回调说在前台但任务不可见，这一轮不动")
+                        }
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.w("pi-remote", "看门狗这一轮没看成", e)
+                }
+                mainHandler.postDelayed(this, WATCHDOG_MS)
+            }
+        }, WATCHDOG_MS)
+    }
+
+    /** 查不到就答「不可见」：宁可这一轮什么都不做，也不要因为一次查询失败就在后台把连接拉起来 */
+    private fun taskVisible(): Boolean = try {
+        val am = prefs.appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        am.appTasks.any { it.taskInfo.isRunning && it.taskInfo.isVisible }
+    } catch (_: Exception) {
+        false
+    }
+
+    /** 失败必须留痕（以前这条路径一点痕都没有，线上才查不出原因）；但没网时不能每 5 秒刷一条 */
+    private fun logOncePerMinute(what: String, e: Throwable? = null) {
+        val now = System.currentTimeMillis()
+        if (now - lastErrLogAt < ERR_LOG_GAP_MS) return
+        lastErrLogAt = now
+        if (e != null) android.util.Log.w("pi-remote", what, e) else android.util.Log.w("pi-remote", what)
     }
 
     private var lastPairCode = ""
@@ -424,7 +520,8 @@ class Store(val prefs: Prefs, val api: Api) {
                 state.seenUpdatedAt = maxOf(pane.updatedAt, msgs.lastOrNull()?.timestamp ?: 0L)
                 state.loadedOnce = true
             } catch (e: Exception) {
-                // 轮询失败不弹提示：断网时每 5 秒都会进来这里
+                // 轮询失败不弹提示：断网时每 5 秒都会进来这里。**但不弹提示 ≠ 不留日志**
+                logOncePerMinute("轮询失败（不弹提示，每分钟最多记一条）", e)
                 offline = true
             }
         }
@@ -471,7 +568,8 @@ class Store(val prefs: Prefs, val api: Api) {
                 offline = false
                 lastSyncAt = System.currentTimeMillis()
             } catch (e: Exception) {
-                // 不弹提示：回前台时可能真的还没网，轮询会继续试
+                // 不弹提示：回前台时可能真的还没网，轮询会继续试。同样要留痕
+                logOncePerMinute("回前台补拉失败（轮询会继续试）", e)
                 offline = true
             }
         }
@@ -483,7 +581,8 @@ class Store(val prefs: Prefs, val api: Api) {
      * 别拿 streamingBySse 当判据——SSE 安静超过 40 秒就会标成轮询，那样会永远显示「同步中」。
      */
     fun syncLabel(): String = when {
-        offline -> "连接中断"
+        // 先问掉线（含"停摆"）：以前只问 offline，请求根本没发出时这里会永远显示「同步中…」
+        offline || showStalled() -> "连不上电脑 · 点按重试"
         syncing || lastSyncAt == 0L || System.currentTimeMillis() - lastSyncAt > 20_000 -> "同步中…"
         else -> "已同步"
     }
@@ -736,7 +835,6 @@ class Store(val prefs: Prefs, val api: Api) {
      */
     private fun cacheKeyOf(paneId: String): String =
         panes.firstOrNull { it.id == paneId }?.sessionFile ?: ""
-
 
     /** 服务端列表 + 本机缓存合并（读写文件，调用方要在 IO 线程里） */
     private fun mergeCache(paneId: String, fresh: List<Msg>): Pair<List<Msg>, Int> =

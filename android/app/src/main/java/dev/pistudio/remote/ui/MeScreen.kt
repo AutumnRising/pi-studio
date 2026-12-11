@@ -3,6 +3,7 @@
 package dev.pistudio.remote.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -96,10 +97,16 @@ private fun MeHome() {
                 Spacer(Modifier.height(4.dp))
                 Text(prefs.baseUrl, style = Pi.Caption, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    // 判据必须是「距最后一次成功同步多久」，不能只问 offline：
+                    // 两个循环停摆时没有任何请求会抛错，只看 offline 就会永远写着「已连接」。
+                    // 2026-12-11 那个「一直是轮询模式」的报告一直挂着，就是这一行在说谎。
+                    modifier = Modifier.clickable { store.retrySync() }
+                ) {
                     StatusDot(
                         when {
-                            store.offline -> Pi.Danger
+                            store.offline || store.showStalled() -> Pi.Danger
                             store.streamingBySse -> Pi.Ok
                             else -> Pi.Warn
                         }
@@ -107,7 +114,7 @@ private fun MeHome() {
                     Spacer(Modifier.width(6.dp))
                     Text(
                         when {
-                            store.offline -> "连不上电脑"
+                            store.offline || store.showStalled() -> "连不上电脑 · 点按重试"
                             store.streamingBySse -> "已连接 · 实时推送"
                             else -> "已连接 · 轮询模式"
                         },
