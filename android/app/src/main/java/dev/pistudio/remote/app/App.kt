@@ -170,18 +170,24 @@ fun AppRoot() {
 private fun CertDialogs(store: Store) {
     val prompt = store.certPrompt
     if (prompt != null) {
+        // 两种情况要分开说，否则用户看到的就是「刚才还能用，现在不行」而不知为什么。
+        // 都不提「改用 http」：这条隧道只有 https 通（http 直接 501），而那个按钮会把 http 写进设置里。
+        val changed = prompt.mismatch
         PiDialog(
-            title = "服务器证书没有被信任",
-            message = (if (prompt.mismatch)
-                "证书上的名字和你填的地址对不上。免费隧道节点很常见：一张证书给多个用户共用。" +
-                    "浏览器会让你「继续访问」，手机要先确认一次。\n\n" else "") +
+            title = if (changed) "这台服务器换了证书" else "服务器证书没有被信任",
+            message = (if (changed)
+                "同一个免费地址可能落到不同的出口节点，每台用的是各自那张共享证书——" +
+                    "不是你电脑的问题，也不是配对坏了。确认后就**两张都认**（旧那张仍然算数），" +
+                    "以后落到哪台都连得上。\n\n" else
+                    "证书上的名字和你填的地址对不上。免费隧道一张证书给多个用户共用，这是常态；" +
+                    "浏览器会让你「继续访问」，手机要先确认一次。\n\n") +
                 "签发给：${prompt.subject}\n" +
                 (if (prompt.sans.isNotEmpty()) "域名：${prompt.sans}\n" else "") +
                 "有效期：${prompt.validUntil}\n" +
                 "指纹：${prompt.fingerprint.take(16)}…\n\n" +
-                "确认这是你自己的电脑后继续，这台手机会记住这张证书；地址或证书变了会重新询问。",
-            confirm = "继续并记住",
-            dismiss = "取消",
+                "确认这是你自己的电脑后继续，这台手机会记住这张证书。",
+            confirm = "信任这张证书",
+            dismiss = "稍后",
             onConfirm = {
                 AppLocals.prefs.setPin(prompt.hostPort, prompt.fingerprint)
                 store.afterCertPinned()
@@ -191,11 +197,14 @@ private fun CertDialogs(store: Store) {
     }
     val unknown = store.certUnknown
     if (unknown != null) {
+        // 走到这里 = 对方**根本没给证书**（TCP 明文的免费隧道确实存在）。只那种情况下 http 才是对的，
+        // 所以把这句说在前头，不让它当成「证书问题」的通用建议（本项目的隧道 http 是 501）。
         PiDialog(
-            title = "握手没拿到证书",
+            title = "对方没有给出证书",
             message = "${unknown.hostPort}：${unknown.reason}\n\n" +
-                "免费 frp 隧道多为 TCP 明文，只有 http。改用 http 直连即可（配对码不变）。",
-            confirm = "改用 http 重试",
+                "如果你填的是 https 地址：先点「稍后」，隔几秒重试（这条隧道的 https 是通的，http 反而不行）。\n" +
+                "只有确认对方其实只有明文 http（完全没有证书）时，才点下面这个。",
+            confirm = "确认它是明文，改用 http",
             dismiss = "稍后",
             onConfirm = { store.retryWithHttp() },
             onDismiss = { store.certUnknown = null }

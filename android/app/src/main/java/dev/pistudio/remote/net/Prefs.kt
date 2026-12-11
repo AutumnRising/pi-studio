@@ -83,12 +83,24 @@ class Prefs(context: Context) {
         else sp.edit().putString("ck:$host", value).apply()
     }
 
-    // —— 证书指纹：自签隧道确认一次就记住，之后同主机只认这一张 ——
+    // —— 证书指纹：自签隧道确认一次就记住 ——
+    // **同一个地址要能记住不止一张**：免费 frp 的入口会落到不同边缘节点，每台用的是各自那张共享证书。
+    // 2026-12-11 真机：同一分钟电脑那侧拿到 F7z3IQ…、手机拿到 JTOmVg…，两张都是 CN=*.relmtlsvy.nyat.app。
+    // 只存一张的话，落到另一台就被判成不匹配，而当时界面又没有「信任这张」的出口 → 用户直接卡死。
 
-    fun pin(hostPort: String): String = sp.getString("pin:$hostPort", "") ?: ""
+    fun pins(hostPort: String): Set<String> =
+        (sp.getString("pin:$hostPort", "") ?: "")
+            .split('\n').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 
+    /** 这台地址有没有固定过证书（决定证书弹窗要说「第一次见」还是「换了证书」） */
+    fun hasPinned(hostPort: String): Boolean = pins(hostPort).isNotEmpty()
+
+    fun pin(hostPort: String): String = pins(hostPort).firstOrNull() ?: ""
+
+    /** **追加，不覆盖**：旧的那张仍然算数（节点会来回换，两张都要认） */
     fun setPin(hostPort: String, fingerprint: String) {
-        sp.edit().putString("pin:$hostPort", fingerprint).apply()
+        val all = pins(hostPort) + fingerprint
+        sp.edit().putString("pin:$hostPort", all.joinToString("\n")).apply()
     }
 
     fun clearPin(hostPort: String) {

@@ -91,16 +91,19 @@ class PinTrustManager(private val prefs: Prefs) : X509TrustManager {
         // 用户确认过的指纹优先，链和域名都不再管。
         // 必须判在 delegate 之前：免费节点的证书是公网 CA 签的、只是名字对不上，
         // 先走 delegate 会被域名校验拒掉，固定就等于白做。
-        if (hostPort != null && leaf != null && prefs.pin(hostPort) == fingerprintOf(leaf)) return
+        // 比对的是**集合**（见 Prefs.pins：同一个地址可能记住多张，因为会落到不同节点）。
+        if (hostPort != null && leaf != null && prefs.pins(hostPort).contains(fingerprintOf(leaf))) return
         try {
             delegate.checkServerTrusted(chain, authType)
             return
         } catch (e: CertificateException) {
             if (hostPort == null || leaf == null) {
-                throw CertUnknown(hostPort ?: "未知地址", e.message ?: "握手没有返回证书")
+                // 不要把 JDK 的英文原文当说明：这里能给的就是「没拿到可用证书」
+                throw CertUnknown(hostPort ?: "未知地址", "握手没有返回可用的证书")
             }
             throw CertPinNeeded(
-                hostPort, commonName(leaf), names(leaf), validUntil(leaf), fingerprintOf(leaf), mismatch = false
+                hostPort, commonName(leaf), names(leaf), validUntil(leaf), fingerprintOf(leaf),
+                mismatch = prefs.hasPinned(hostPort)
             )
         }
     }
@@ -249,17 +252,24 @@ class Api(val prefs: Prefs) {
             val hostPort = PinTrustManager.current.get() ?: "服务器"
             // 链可信、域名对不上：摆出指纹让用户确认，等价于浏览器那条「继续访问」
             val seen = PinTrustManager.lastSeen[hostPort]
-            if (seen != null && prefs.pin(hostPort).isBlank()) {
+            // **只要能拿到呈现的证书就一律给「信任这张」的出口**。
+            // 旧写法多了个条件「只有从没固定过才给」（`prefs.pin(...).isBlank()`），于是
+            // 「以前固定过 A、这次落到另一台节点给了 B」被降级成 CertUnknown，
+            // 界面只剩「改用 http」和「稍后」两条死路（2026-12-11 真机：同一个地址两张共享证书）。
+            // mismatch = 你之前固定过别的证书，让弹窗能把话说对。
+            if (seen != null) {
                 return CertPinNeeded(
                     hostPort,
                     PinTrustManager.commonName(seen),
                     PinTrustManager.names(seen),
                     PinTrustManager.validUntil(seen),
                     PinTrustManager.fingerprintOf(seen),
-                    mismatch = true
+                    mismatch = prefs.hasPinned(hostPort)
                 )
             }
-            return CertUnknown(hostPort, e.message ?: "TLS 握手失败")
+            // 真的连证书都没拿到（常见于对方其实是 TCP 明文的免费隧道）才走下面那条
+            // 真的连证书都没拿到（常见于对方其实是 TCP 明文的免费隧道）才走下面那条
+            return CertUnknown(hostPort, "TLS 握手没拿到证书（对方可能只提供明文 http）")
         }
         val message = e.message ?: e.javaClass.simpleName
         val host = PinTrustManager.current.get() ?: ""
