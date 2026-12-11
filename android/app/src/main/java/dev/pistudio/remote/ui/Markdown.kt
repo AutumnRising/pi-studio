@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
@@ -78,6 +79,16 @@ fun splitMarkdown(text: String): List<MdBlock> {
     var inCode = false
     var codeLang = ""
     var index = 0
+    // 有序列表的编号**自己数**，不照抄标记里的数字。两个真实原因：
+    // ① 2026-12-11 真机：`10.` 被 `marker.firstOrNull()` 截成「1.」，第 10、11 项显示成 1、1；
+    // ② 模型常把每一项都写成「1.」，照抄就整屏都是 1.——网页版走原生 <ol>，浏览器是顺序编号的，
+    //    正确行为跟它一致：第一项用标记里的数字（没有就 1），后面接着往下数。
+    // 空行**不**重置（同类型列表中间空一行是 CommonMark 的松散列表，编号要继续）；
+    // 出现别的块类型、或换成另一种标记，才算换了一个列表；回到浅一层，深一层的编号作废。
+    val ordCounter = HashMap<Int, Int>()
+    val dropOrd: (Int) -> Unit = { depth ->
+        ordCounter.keys.filter { it >= depth }.forEach { ordCounter.remove(it) }
+    }
 
     fun flushParagraph() {
         if (paragraph.isEmpty()) return
@@ -103,6 +114,7 @@ fun splitMarkdown(text: String): List<MdBlock> {
                 inCode = false
             } else {
                 flushParagraph()
+                ordCounter.clear()
                 inCode = true
                 codeLang = fence.groupValues[1].trim()
             }
@@ -122,6 +134,7 @@ fun splitMarkdown(text: String): List<MdBlock> {
         // 表格：本行含 |，下一行是 |---| 形态的分隔行（全角破折号也认）
         if (line.contains('|') && index + 1 < lines.size && TABLE_SEP.matches(lines[index + 1])) {
             flushParagraph()
+            ordCounter.clear()
             val header = splitRow(line)
             val rows = ArrayList<List<String>>()
             index += 2
@@ -134,6 +147,7 @@ fun splitMarkdown(text: String): List<MdBlock> {
         }
         if (HR.matches(line)) {
             flushParagraph()
+            ordCounter.clear()
             out += MdBlock.Divider
             index++
             continue
@@ -141,6 +155,7 @@ fun splitMarkdown(text: String): List<MdBlock> {
         val heading = HEADING.find(line)
         if (heading != null) {
             flushParagraph()
+            ordCounter.clear()
             out += MdBlock.Heading(heading.groupValues[1].length, heading.groupValues[2].trim())
             index++
             continue
@@ -148,6 +163,7 @@ fun splitMarkdown(text: String): List<MdBlock> {
         val quote = QUOTE.find(line)
         if (quote != null) {
             flushParagraph()
+            ordCounter.clear()
             out += MdBlock.Quote(quote.groupValues[1])
             index++
             continue
@@ -161,6 +177,7 @@ fun splitMarkdown(text: String): List<MdBlock> {
         val tight = BULLET_TIGHT.find(line)
         if (tight != null) {
             flushParagraph()
+            ordCounter.clear() // 「-紧跟中文」这种紧排的是无序列表，编号作废
             out += MdBlock.Bullet(tight.groupValues[3].trim(), 0, tight.groupValues[1].length / 2)
             index++
             continue
@@ -169,14 +186,21 @@ fun splitMarkdown(text: String): List<MdBlock> {
         if (bullet != null) {
             flushParagraph()
             val marker = bullet.groupValues[2]
-            out += MdBlock.Bullet(
-                text = bullet.groupValues[3].trim(),
-                index = marker.firstOrNull()?.digitToIntOrNull() ?: 0,
-                depth = bullet.groupValues[1].length / 2
-            )
+            val depth = bullet.groupValues[1].length / 2
+            var num = 0
+            if (marker.first().isDigit()) {
+                dropOrd(depth + 1)
+                // 整段数字都要（`filter {}.toIntOrNull()`），不是只取第一位
+                num = ordCounter[depth]?.plus(1) ?: (marker.filter { it.isDigit() }.toIntOrNull() ?: 1)
+                ordCounter[depth] = num
+            } else {
+                dropOrd(depth) // 同层换成了无序列表：这一层及更深的编号作废
+            }
+            out += MdBlock.Bullet(text = bullet.groupValues[3].trim(), index = num, depth = depth)
             index++
             continue
         }
+        ordCounter.clear() // 普通文本行会结束列表
         paragraph += line.trim()
         index++
     }
@@ -366,7 +390,10 @@ private fun BulletRow(block: MdBlock.Bullet, onLong: (() -> Unit)? = null) {
             if (block.index > 0) "${block.index}." else "•",
             style = Pi.Body,
             color = Pi.Text3,
-            modifier = Modifier.width(20.dp)
+            // 死宽 20.dp 时两位数编号（10.、99.）会被挤掉/折行——只给最小宽度，不够就自己撑开；
+            // 一位数时最小宽度仍然让正文对齐。
+            maxLines = 1,
+            modifier = Modifier.widthIn(min = 20.dp).padding(end = 4.dp)
         )
         Column(Modifier.weight(1f)) { ParagraphText(block.text, onLong = onLong) }
     }
