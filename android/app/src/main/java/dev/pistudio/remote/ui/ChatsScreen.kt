@@ -92,8 +92,14 @@ fun ChatsScreen(onPick: () -> Unit = {}) {
         // 搜索时同样去重——那条会话在上方「打开的对话」里照样能看到，出现两遍只会更乱。
         fun pathKey(p: String): String = p.replace('\\', '/').trimEnd('/').lowercase()
         val openFiles = openPanes.map { pathKey(it.sessionFile) }.filter { it.isNotEmpty() }.toSet()
+        // 上面那条只该去掉**重复的那一行**，不能去掉**整个项目**：
+        // 项目（会话目录）本身要和电脑上一致。上一版把一个项目只剩开着的那条会话时整组抽掉了，
+        // 他 00:17 就是看到「GPI」这个目录连本会话的工作目录都不见了。
+        // 所以这里算两份：整组（用来显示项目、计数、回退菜单）+ 过滤后的行（不重复）。
         val groups = remember(sessions, openFiles) {
-            sessions.filterNot { pathKey(it.file) in openFiles }.groupBy { it.cwd }
+            sessions.groupBy { it.cwd }.mapValues { (_, all) ->
+                all to all.filterNot { pathKey(it.file) in openFiles }
+            }
         }
 
         LazyColumn(
@@ -146,13 +152,14 @@ fun ChatsScreen(onPick: () -> Unit = {}) {
                 expanded = listOf(groups.keys.first())
             }
 
-            groups.forEach { (cwd, items) ->
+            groups.forEach { (cwd, group) ->
+                val (all, items) = group
                 val key = cwd
                 val opened = expanded.contains(key) || query.isNotEmpty()
                 item(key = "group-$key") {
                     GroupHeader(
                         name = projectName(store.library.projects, cwd),
-                        count = items.size,
+                        count = all.size,
                         expanded = opened,
                         onToggle = {
                             expanded = if (opened) expanded - key else expanded + key
@@ -174,6 +181,24 @@ fun ChatsScreen(onPick: () -> Unit = {}) {
                                     }
                                 )
                                 if (index < items.lastIndex) RowDivider()
+                            }
+                            // 被抽掉的那些不是没了，是在上方「打开的对话」里 —— 写出来，项目就不能是个空壳。
+                            // 这一行还是可点（打开那条会话）/ 可长按（那条会话的菜单），功能不丢。
+                            if (all.size > items.size) {
+                                val hidden = all.first { pathKey(it.file) in openFiles }
+                                if (items.isNotEmpty()) RowDivider()
+                                OpenedElsewhereRow(
+                                    text = when {
+                                        items.isEmpty() && all.size == 1 -> "这个会话在上方「打开的对话」里"
+                                        items.isEmpty() -> "这些会话都在上方「打开的对话」里（${all.size} 个）"
+                                        else -> "另有 ${all.size - items.size} 个在上方「打开的对话」里"
+                                    },
+                                    onClick = {
+                                        store.openSession(hidden.file, hidden.cwd, hidden.title)
+                                        onPick()
+                                    },
+                                    onLong = { sheet = sessionMenu(store, hidden, openPanes) }
+                                )
                             }
                         }
                     }
@@ -288,9 +313,25 @@ private fun SessionRow(session: SessionInfo, onClick: () -> Unit, onLong: () -> 
     }
 }
 
+/**
+ * 项目还在、会话在上方「打开的对话」里 —— 给一行说明，而不是把整个目录从列表里抹掉。
+ * 可点（打开那条会话）、可长按（那条会话的菜单），所以去重不会少功能。
+ */
 @Composable
-private fun GroupHeader(name: String, count: Int, expanded: Boolean, onToggle: () -> Unit) {
+private fun OpenedElsewhereRow(text: String, onClick: () -> Unit, onLong: () -> Unit) {
     Row(
+        Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLong)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text, style = Pi.Small, color = Pi.Text3)
+    }
+}
+
+@Composable
+private fun GroupHeader(name: String, count: Int, expanded: Boolean, onToggle: () -> Unit) {    Row(
         Modifier
             .fillMaxWidth()
             .clip(Pi.FieldShape)
