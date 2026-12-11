@@ -219,6 +219,13 @@ class Store(val prefs: Prefs, val api: Api) {
             connected = false
             return
         }
+        if (prefs.baseUrl.isBlank()) {
+            // 设备记录还在（token 有效）却没有了地址：哪儿也去不去。
+            // 与其让他停在主界面上看「0 个对话 + 一串英文报错」，不如直接回连接页并说清楚要做什么。
+            connected = false
+            connectError = "上次保存的电脑地址不在了，请重新填一次：电脑上「设置 → 手机接入」最上面那串，原样复制过来就行"
+            return
+        }
         connected = true
         toldForeground = true
         startWatchdog()
@@ -322,8 +329,10 @@ class Store(val prefs: Prefs, val api: Api) {
         scope.launch {
             val saved = prefs.baseUrl
             prefs.baseUrl = url
+            var pairedOk = false
             try {
                 withContext(Dispatchers.IO) { api.pair(code) }
+                pairedOk = true
                 prefs.paired = true
                 unpaired = false
                 lastPairCode = ""
@@ -332,7 +341,10 @@ class Store(val prefs: Prefs, val api: Api) {
                 start()
                 onDone(true)
             } catch (e: Exception) {
-                if (e !is CertPinNeeded && e !is CertUnknown) prefs.baseUrl = saved
+                // 只在**配对本身没成**时才把地址恢复原样。以前是无条件回滚：一旦「退出配对」把地址清空过，
+                // 之后任何异常都会把已配对设备的地址又写回空串——用户看到的就是「进得去界面、什么都读不到、
+                // 还冒英文报错」（2026-12-11 真机现场，服务端那边 20:07 还能认证成功，说明网络和 token 都是好的）。
+                if (!pairedOk && e !is CertPinNeeded && e !is CertUnknown) prefs.baseUrl = saved
                 connectError = when (e) {
                     is ApiError -> e.message ?: "配对失败"
                     else -> e.message ?: "连不上这个地址"
@@ -1281,11 +1293,15 @@ class Store(val prefs: Prefs, val api: Api) {
                 if (e.code == 401) {
                     handleUnpaired()
                 } else {
+                    logOncePerMinute("界面报错（有没有地址=${prefs.baseUrl.isNotBlank()}）", e)
                     toast(e.message ?: "操作失败")
                 }
             }
 
-            else -> toast(e.message ?: "出错了")
+            else -> {
+                logOncePerMinute("界面报错（有没有地址=${prefs.baseUrl.isNotBlank()}）", e)
+                toast(e.message ?: "出错了")
+            }
         }
     }
 

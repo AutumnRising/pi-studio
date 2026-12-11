@@ -190,7 +190,10 @@ class Api(val prefs: Prefs) {
     fun absolute(pathOrUrl: String): String {
         if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) return pathOrUrl
         val base = prefs.baseUrl
-        if (base.isEmpty()) return pathOrUrl
+        // 地址为空就**别发**：以前是把 "/api/update" 这种裸路径原样交给 OkHttp，
+        // 它抛的「Expected URL scheme 'http' or 'https' …」会被 toast 原样甩给用户看（2026-12-11 真机截图就是这句英文）。
+        // 这件事我们自己在门口判掉就行，而且要说人话。
+        if (base.isBlank()) throw ApiError(0, "还没填电脑的地址：在「连接你的电脑」里把电脑上「设置 → 手机接入」那串原样填进来")
         return base + (if (pathOrUrl.startsWith("/")) pathOrUrl else "/$pathOrUrl")
     }
 
