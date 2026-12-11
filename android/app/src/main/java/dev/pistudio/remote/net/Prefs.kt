@@ -95,7 +95,9 @@ class Prefs(context: Context) {
     /** 这台地址有没有固定过证书（决定证书弹窗要说「第一次见」还是「换了证书」） */
     fun hasPinned(hostPort: String): Boolean = pins(hostPort).isNotEmpty()
 
-    fun pin(hostPort: String): String = pins(hostPort).firstOrNull() ?: ""
+    /** **故意不提供「取一张」的 `pin()`**：它是这次真机 bug 的根源（存储改成集合后，
+     * `hostnameVerifier` 还在拿“第一张”去比，用户点了信任也永远对不上）。
+     * 要判“固定过没有”用 `hasPinned()`，要比指纹用 `pins()…contains(...)`。 */
 
     /** **追加，不覆盖**：旧的那张仍然算数（节点会来回换，两张都要认） */
     fun setPin(hostPort: String, fingerprint: String) {

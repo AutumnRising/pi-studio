@@ -135,13 +135,17 @@ class Api(val prefs: Prefs) {
             .hostnameVerifier { hostname, session ->
                 val port = session.peerPort
                 val hostPort = if (port == 443 || port == 80) session.peerHost else "${session.peerHost}:$port"
-                // 注意 Prefs.pin() 没固定过时返回空串而不是 null，判空要用 isBlank
-                val pin = prefs.pin(hostPort)
-                if (pin.isBlank()) {
+                // **这里也要用集合**。上一版把存储改成了多张，却只改了 `checkServerTrusted`，
+                // 这里还在拿 `pin()`（只能给一张）去比：于是用户点了「信任这张证书」，
+                // 写进去的是第二张，这里还是拿第一张去对 → 弹窗关掉不到一秒又弹，无限循环（2026-12-11 真机）。
+                val pins = prefs.pins(hostPort)
+                if (pins.isEmpty()) {
                     javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
                 } else {
                     val leaf = session.peerCertificates.firstOrNull() as? X509Certificate
-                    leaf != null && PinTrustManager.fingerprintOf(leaf) == pin
+                    // 固定的那几张直接放行；没固定的（例如地址换成了正规模域名）还是走系统规则
+                    (leaf != null && PinTrustManager.fingerprintOf(leaf) in pins) ||
+                        javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
                 }
             }
             .addInterceptor { chain ->
@@ -253,7 +257,7 @@ class Api(val prefs: Prefs) {
             // 链可信、域名对不上：摆出指纹让用户确认，等价于浏览器那条「继续访问」
             val seen = PinTrustManager.lastSeen[hostPort]
             // **只要能拿到呈现的证书就一律给「信任这张」的出口**。
-            // 旧写法多了个条件「只有从没固定过才给」（`prefs.pin(...).isBlank()`），于是
+            // 旧写法多了个条件「只有从没固定过才给」（`prefs.pins(...)` 为空才给），于是
             // 「以前固定过 A、这次落到另一台节点给了 B」被降级成 CertUnknown，
             // 界面只剩「改用 http」和「稍后」两条死路（2026-12-11 真机：同一个地址两张共享证书）。
             // mismatch = 你之前固定过别的证书，让弹窗能把话说对。
