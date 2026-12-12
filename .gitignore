@@ -12,6 +12,9 @@ _research/
 .pi-memory/
 AGENTS.md
 
+# 改文件前的兜底副本（写入出错时回退用）：不提交，也不需要手动删
+*.bak
+
 *.log
 npm-debug.log*
 .DS_Store
