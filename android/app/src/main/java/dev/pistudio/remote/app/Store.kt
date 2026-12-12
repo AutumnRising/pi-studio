@@ -432,9 +432,10 @@ class Store(val prefs: Prefs, val api: Api) {
      * 看门狗用：循环不在了就重新拉起。**必须在主线程调**（那两个 job 挂在主作用域上）。
      * 不拉 `retrySync()`：它要丢连接池、补拉会话（网络）；这里只是把循环接上，不碰网络。
      */
-    fun ensureLoops() {
+    fun ensureLoops(from: String = "看门狗") {
         if (loopsAlive) return
-        AppLog.w("watchdog：两个循环都不在了 → 重新拉起（不是重建连接，网络没在这里）")
+        // 日志里要说是哪个看门狗发现的：一个在服务里、一个在进程里，它们能在的场景不一样
+        AppLog.w("看门狗（$from）：两个循环都不在了 → 重新拉起（不是重建连接，网络没在这里）")
         startEventLoop()
     }
 
@@ -444,6 +445,13 @@ class Store(val prefs: Prefs, val api: Api) {
      * 不存到 Prefs：重启后不自动带回来，不要替他留一个看不见的开关。
      */
     var controlOn by mutableStateOf(false)
+
+    /**
+     * “现在这台**本该**能被驱动”。抽成一个真函数给两处用（状态行的红档、进程级看门狗），
+     * 否则两边各写一套“前台/浮窗”的分支，就会出现一边报警一边不报警。
+     * 后台又不开着浮窗 = 设计内的省电（他看不见界面），不算“本该”。
+     */
+    val shouldReachDesktop: Boolean get() = toldForeground || controlOn
 
     /**
      * 浮窗要贴的两行：标题（哪个会话）+ 「我现在要做什么」。
@@ -912,7 +920,7 @@ class Store(val prefs: Prefs, val api: Api) {
         // **循环没了 = 现在什么都收不到**，可 `connected` 还是 true、`lastSyncAt` 也是新的 → 下面全部不命中，
         // 会一路落到 `else -> 0` 显示「已同步」。只在**本该能被驱动**的时候算红：浮窗开着（他要求这台在被远程操控）
         // 或 App 在前台。后台关掉界面、浮窗也没开那种是设计内的省电（他也看不见），不报。
-        !loopsAlive && (toldForeground || controlOn) -> 2
+        !loopsAlive && shouldReachDesktop -> 2
         // 这里读 `isDown()` 而不是 `offline`：一次 1-2 秒的抖动不该红成“要你点一下”（16:25）
         isDown() || showStalled() -> 2
         // `syncing` 保留：正在主动同步时说「同步中…」比说「已同步」准确（原顶栏就是这三条）

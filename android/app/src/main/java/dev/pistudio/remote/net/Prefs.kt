@@ -61,6 +61,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("cacheOn", true)
         set(v) = sp.edit().putBoolean("cacheOn", v).apply()
 
+    /**
+     * **他要求**开着远程浮窗（跟 `Store.controlOn` 不是一回事：那是“服务此刻在不在”）。
+     * 为什么要单独存：那个意图以前只活在前台服务里，进程被系统一杀就随它没了 →
+     * 手机从此再也不可被驱动（2026-12-13 00:30 现场），而唯一出口是让用户去点那颗按钮。
+     * 只有他本人的动作能改它（开/关/浮窗上的 ✕）；系统杀进程、崩溃都不清它。
+     */
+    var controlWanted: Boolean
+        get() = sp.getBoolean("controlWanted", false)
+        set(v) = sp.edit().putBoolean("controlWanted", v).apply()
+
     var deviceId: String
         get() = sp.getString("deviceId", "") ?: ""
         set(v) = sp.edit().putString("deviceId", v).apply()

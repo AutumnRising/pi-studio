@@ -89,7 +89,7 @@ class ControlService : Service() {
             // 只在服务活着（= 他明确要求这台在被远程操控）的时候跑，不去抢省电默认的错。
             if (++watchdogTicks >= 15) {
                 watchdogTicks = 0
-                runCatching { AppLocals.store.ensureLoops() }   // 主线程（这个 Runnable 就在主 Handler 上）
+                runCatching { AppLocals.store.ensureLoops("浮窗服务") }   // 主线程（这个 Runnable 就在主 Handler 上）
             }
             ui.postDelayed(this, 1000L)
         }
@@ -346,10 +346,16 @@ class ControlService : Service() {
         private const val NOTIF_ID = 42
 
         fun start(context: Context) {
+            // 记下“是他要求开着的”：进程被系统杀掉后 `PiApp` 会照这个把它带回来（00:30 现场）
+            runCatching { AppLocals.prefs.controlWanted = true }
             val i = Intent(context, ControlService::class.java)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
         }
 
-        fun stopNow(context: Context) { context.stopService(Intent(context, ControlService::class.java)) }
+        /** 他亲自动手关（开关关掉 / 浮窗上的 ✕）：这才是能清除意图的地方，系统杀进程不算 */
+        fun stopNow(context: Context) {
+            runCatching { AppLocals.prefs.controlWanted = false }
+            context.stopService(Intent(context, ControlService::class.java))
+        }
     }
 }
