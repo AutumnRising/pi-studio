@@ -11,6 +11,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
@@ -180,19 +182,33 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
             .fillMaxSize()
             .imePadding()
     ) {
+        // 换个会话就别再选看的那条了（key 是上一个会话里的项，留在状态里只会让人不知怎么退）
+        LaunchedEffect(paneId) { store.selectingKey = "" }
+
         PiTopBar(
             title = pane?.title ?: "对话",
-            subtitle = listOf(pane?.projectName ?: "", relTime(pane?.updatedAt ?: 0), store.syncLabel())
+            subtitle = if (store.selectingKey.isNotEmpty())
+                "选择文字中 · 拖手柄选出要的那段，再点弹出的「复制」"
+            else listOf(pane?.projectName ?: "", relTime(pane?.updatedAt ?: 0), store.syncLabel())
                 .filter { it.isNotEmpty() }
                 .joinToString(" · "),
             // 左上角是会话列表（侧边栏），不是返回：对话页本身是第一个页签
             onBack = onOpenDrawer,
             backIcon = Icons.Filled.Menu,
             actions = {
-                AddButton { store.newChatPicker = true }
-                IconText(Icons.Filled.MoreVert, "更多", onClick = {
-                    sheet = chatMenu(store, paneId, pane?.sessionFile ?: "")
-                })
+                if (store.selectingKey.isNotEmpty()) {
+                    // 出口放在永远看得见的顶栏上：藏在消息里就变成「不知道怎么退出」
+                    IconText(
+                        Icons.Filled.Check,
+                        "退出选择",
+                        onClick = { store.selectingKey = "" }
+                    )
+                } else {
+                    AddButton { store.newChatPicker = true }
+                    IconText(Icons.Filled.MoreVert, "更多", onClick = {
+                        sheet = chatMenu(store, paneId, pane?.sessionFile ?: "")
+                    })
+                }
             }
         )
 
@@ -270,8 +286,9 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
                     is ChatItem.Single -> MessageRow(
                         message = row.msg,
                         projectPath = projectPath,
+                        selecting = store.selectingKey == row.key,
                         onImage = { viewer = it },
-                        onLong = { sheet = messageMenu(store, context, paneId, pane?.sessionFile ?: "", row.msg) }
+                        onLong = { sheet = messageMenu(store, context, paneId, pane?.sessionFile ?: "", row.key, row.msg) }
                     )
 
                     is ChatItem.Turn -> TurnBlock(
@@ -391,7 +408,13 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
 // ———— 消息 ————
 
 @Composable
-private fun MessageRow(message: Msg, projectPath: String, onImage: (String) -> Unit, onLong: () -> Unit) {
+private fun MessageRow(
+    message: Msg,
+    projectPath: String,
+    onImage: (String) -> Unit,
+    onLong: () -> Unit,
+    selecting: Boolean = false
+) {
     when {
         // 读图类工具的结果：只有图、没有文字，之前会渲染成一个空灰块
         message.isNote && message.text.isBlank() && message.images.isNotEmpty() ->
@@ -399,26 +422,27 @@ private fun MessageRow(message: Msg, projectPath: String, onImage: (String) -> U
 
         message.isNote && message.text.isBlank() -> Unit
         message.isNote -> NoteBlock(message)
-        message.isUser -> UserBubble(message, onImage, onLong)
+        message.isUser -> Selectable(selecting) { UserBubble(message, onImage, onLong, selecting) }
         else -> {
             // 只有一步、又没有正文的中间消息：整条不渲染。
-            // 长任务里这种「想一下 + 调一个工具」一条接一条，就是刷屏的主体，
+            // 长任务里这种「想一句 + 调一个工具」一条接一条，就是刷屏的主体，
             // 它们本身没有任何信息量（用户：那些永远只有 1 步，就别显示了）。
             val noise = message.tools.size <= 1 && message.text.isBlank() && message.images.isEmpty()
-            if (!noise) AssistantBlock(message, projectPath, onLong, onImage)
+            if (!noise) Selectable(selecting) { AssistantBlock(message, projectPath, onLong, onImage, selecting) }
         }
     }
 }
 
 @Composable
-private fun UserBubble(message: Msg, onImage: (String) -> Unit, onLong: () -> Unit) {
+private fun UserBubble(message: Msg, onImage: (String) -> Unit, onLong: () -> Unit, selecting: Boolean = false) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(
             Modifier
                 .widthIn(max = 300.dp)
                 .clip(RoundedCornerShape(14.dp, 14.dp, 4.dp, 14.dp))
                 .background(Pi.AccentSoft)
-                .combinedClickable(onClick = {}, onLongClick = onLong)
+                // 选择模式下不挂长按：那个手势要让给选区手柄，否则“长按菜单”会抢走“拖动选择”
+                .then(if (selecting) Modifier else Modifier.combinedClickable(onClick = {}, onLongClick = onLong))
                 .padding(horizontal = 13.dp, vertical = 10.dp)
         ) {
             if (message.text.isNotEmpty()) {
@@ -443,12 +467,13 @@ private fun AssistantBlock(
     message: Msg,
     projectPath: String,
     onLong: () -> Unit,
-    onImage: (String) -> Unit
+    onImage: (String) -> Unit,
+    selecting: Boolean = false
 ) {
     Column(
         Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = {}, onLongClick = onLong)
+            .then(if (selecting) Modifier else Modifier.combinedClickable(onClick = {}, onLongClick = onLong))
     ) {
         val thinking = message.thinking
         val usage = if (message.input > 0 || message.output > 0) {
@@ -1406,10 +1431,15 @@ private fun messageMenu(
     context: Context,
     paneId: String,
     sessionFile: String,
+    key: String,
     message: Msg
 ): Pair<String, List<SheetItem>> {
     val items = ArrayList<SheetItem>()
-    items += SheetItem("复制这段文字") { copyText(context, message.text) }
+    items += SheetItem("复制整条") { copyText(context, message.text) }
+    if (message.text.isNotBlank()) {
+        // 他要的是「只复制其中一段」，不是整段（2026-12-12）：选中后系统会弹自己的「复制」条
+        items += SheetItem("选择这段文字", hint = "拖手柄选要的那部分") { store.selectingKey = key }
+    }
     if (sessionFile.isNotEmpty() && (message.role == "user" || message.role == "assistant")) {
         items += SheetItem(
             "从这里回溯",

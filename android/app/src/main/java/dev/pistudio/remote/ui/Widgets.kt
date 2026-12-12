@@ -9,6 +9,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -129,6 +130,18 @@ fun PiTopBar(
             )
         }
     }
+}
+
+/**
+ * “选择文字”包壳：只在开启时包 `SelectionContainer`，否则原样返回。
+ *
+ * 为什么不全局开：`SelectionContainer` 会接管文字上的手势，而我们这里长按菜单、链接点击、
+ * 图片点开三样用的都是同一批事件（全局开会它们互相抢）。所以做成“要选才开”的模式，
+ * 一次只让一个区域可选（会话里是一条消息，文件页是一份文件）。聊天与文件页共用这一份。
+ */
+@Composable
+fun Selectable(on: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    if (on) SelectionContainer(modifier = modifier.fillMaxWidth()) { content() } else content()
 }
 
 @Composable

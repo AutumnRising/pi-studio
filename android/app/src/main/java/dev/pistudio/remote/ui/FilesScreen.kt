@@ -26,6 +26,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Description
@@ -302,133 +305,84 @@ private fun entryMenu(
 }
 
 /**
- * 打开的文件：默认是**只读文档预览**，想改再点「编辑」。
+ * 打开的文件：**只读预览**（`.md` 渲染成文档，其他文本逐行）+ 复制。
  *
- * 为什么默认不是编辑器：`Field`（TextField）会把整篇文本测成**一个**超高元素，
- * 42KB 的 README 就是 30 万像素高，Compose 的约束表示不了直接抛
- * `Can't represent a width of 0 and height of 307985 in Constraints` ——
- * 这就是 2026-12-12 他点文件闪退的原因（不是“某些文件坏了”，是任何足够大的文件都会碰）。
- * 预览改成逐块/逐行的 LazyColumn，只渲染屏上那几条 → 多大都不崩；
- * 整份编辑仍然卡在 `EDIT_LIMIT` 以内：**不是怕崩，是保存会整份写回**，
- * 手机上只看到前半却存回去，等于把后半抹掉了（宁可不给编辑，不可默默丢内容）。
+ * 这里以前有个「编辑」，2026-12-12 他点一下就闪退，然后说「用不到，删掉吧，能复制就行了」。
+ * **删干净而不是修小**：整份编辑必然要把整篇塞进一个输入框，而那正是崩溃的来源
+ * （`Can't represent a width of 0 and height of 307985 in Constraints`）；而且保存是整份写回，
+ * 手机上只看到前半就存，后半会被默默抹掉。要改文件在电脑上改；手机上给两样：看、复制（整份 + 长按某一段）。
  */
-private const val EDIT_LIMIT = 200_000
-
-/** 单块再切小段：一个超长段落/代码块本身也可能高到撑爆约束。 */
-private const val CHUNK = 2_400
-
-/** 代码类后缀用等宽字体；文档类保持正文字体。 */
-private fun isCodeish(name: String): Boolean {
-    val ext = name.substringAfterLast('.', "").lowercase()
-    return ext in setOf(
-        "ts", "tsx", "mts", "js", "jsx", "cjs", "mjs", "json", "jsonc", "kt", "kts", "java",
-        "py", "go", "rs", "c", "h", "cpp", "hpp", "cs", "rb", "php", "sh", "bash", "bat", "cmd",
-        "ps1", "mjs", "css", "scss", "html", "xml", "yml", "yaml", "toml", "ini", "conf", "gradle", "lock"
-    )
-}
-
 @Composable
 private fun FileEditor(content: dev.pistudio.remote.net.FileContent) {
     val store = AppLocals.store
-    var text by remember(content.path, content.text) { mutableStateOf(content.text) }
-    var dirty by remember(content.path) { mutableStateOf(false) }
-    var editing by remember(content.path) { mutableStateOf(false) }
-    var warnedDiscard by remember(content.path) { mutableStateOf(false) }
-    val editable = !content.binary && !content.truncated
-    val tooBig = text.length > EDIT_LIMIT
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var choosing by remember(content.path) { mutableStateOf(false) }
     val ext = content.name.substringAfterLast('.', "").lowercase()
     val isMarkdown = ext == "md" || ext == "markdown" || ext == "mdx"
 
     Column(
         Modifier
             .fillMaxSize()
-            .imePadding()
     ) {
         PiTopBar(
             title = content.name,
             subtitle = when {
                 content.binary -> "二进制文件"
-                content.truncated -> "内容过长，只显示开头（不能直接保存）"
-                editing -> "编辑中 · 改完点保存"
-                tooBig -> fmtSize(content.size) + " · 手机上只做查看"
-                else -> fmtSize(content.size)
+                choosing -> "选择文字中 · 拖手柄选出要的那段，再点弹出的「复制」"
+                content.truncated -> "内容过长，只显示开头"
+                else -> fmtSize(content.size) + " · 只读"
             },
-            onBack = {
-                // 有没保存的改动时，返回不默不作声丢掉：第一次只提醒，再点一次才真的走
-                if (editing && dirty && !warnedDiscard) {
-                    warnedDiscard = true
-                    store.toast("改动还没保存 · 再点一次返回就放弃（或先点保存）")
-                } else {
-                    store.closeFile()
-                }
-            },
+            onBack = { store.closeFile() },
             actions = {
-                if (editable && !editing) {
-                    // 不置灰成一个“点了没反应”的钮：太大了也要说出口
+                if (!content.binary) {
+                    // 两个入口：整份复制（一键）与选一段（要拖手柄的才需要模式）
                     IconText(
-                        Icons.Filled.Edit,
-                        if (tooBig) "文件太大，手机上不编辑" else "编辑",
-                        {
-                            if (tooBig) store.toast(
-                                "这个文件 " + fmtSize(content.size) + "，手机上只做查看；要改请在电脑上改"
-                            ) else {
-                                editing = true
-                                warnedDiscard = false
-                            }
-                        },
-                        tint = if (tooBig) Pi.Text3 else Pi.Text2
+                        if (choosing) Icons.Filled.Check else Icons.Filled.Tune,
+                        if (choosing) "退出选择" else "选择文字",
+                        onClick = { choosing = !choosing }
                     )
-                }
-                if (editing) {
                     IconText(
-                        Icons.Filled.Save,
-                        "保存",
+                        Icons.Filled.ContentCopy,
+                        "复制全文",
                         {
-                            store.saveFile(content.path, text)
-                            editing = false
-                            dirty = false
-                        },
-                        tint = if (dirty) Pi.Accent else Pi.Text3
+                            copyText(context, content.text)
+                            store.toast("已复制整份 · " + fmtSize(content.size))
+                        }
                     )
                 }
             }
         )
-        when {
-            content.binary -> EmptyState(
+        if (content.binary) {
+            EmptyState(
                 icon = Icons.Filled.Description,
                 title = "这是二进制文件",
-                hint = "长按文件可以导出到手机，再用手机里的应用打开（Word/PDF 这类文件由那些应用负贡）。"
+                hint = "长按文件可以导出到手机，再用手机里的应用打开（Word/PDF 这类文件由那些应用负责）。"
             )
-
-            editing -> Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(Pi.PagePad)
-            ) {
-                Field(
-                    value = text,
-                    onValueChange = {
-                        text = it
-                        dirty = true
-                    },
-                    singleLine = false,
-                    maxLines = 4000,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(androidx.compose.ui.graphics.Color.Transparent)
-                )
-            }
-
-            isMarkdown -> DocBlocks(text)
-            else -> DocLines(text, isCodeish(content.name))
+        } else if (isMarkdown) {
+            Selectable(choosing) { DocBlocks(content.text) }
+        } else {
+            Selectable(choosing) { DocLines(content.text, isCodeish(content.name)) }
         }
     }
+}
+
+/** 把一块还原成纯文本，用来「长按复制这一段」。 */
+private fun blockPlain(block: MdBlock): String = when (block) {
+    is MdBlock.Heading -> block.text
+    is MdBlock.Paragraph -> block.text
+    is MdBlock.Quote -> block.text
+    is MdBlock.Bullet -> block.text
+    is MdBlock.Code -> block.code
+    is MdBlock.Table -> (listOf(block.header) + block.rows).joinToString("\n") { it.joinToString(" | ") }
+    is MdBlock.Image -> block.path
+    MdBlock.Divider -> ""
 }
 
 /** Markdown 文档：逐块渲染。长段落/代码块先切成小段，避免单块本身太高。 */
 @Composable
 private fun DocBlocks(text: String) {
+    val store = AppLocals.store
+    val context = androidx.compose.ui.platform.LocalContext.current
     val blocks = remember(text) {
         splitMarkdown(text).flatMap { block ->
             when (block) {
@@ -451,8 +405,34 @@ private fun DocBlocks(text: String) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(vertical = Pi.PagePad)
     ) {
-        items(blocks.size) { MdBlockView(blocks[it]) }
+        items(blocks.size) { index ->
+            val block = blocks[index]
+            val plain = blockPlain(block)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (plain.isBlank()) Modifier else Modifier.combinedClickable(onClick = {}, onLongClick = {
+                            copyText(context, plain)
+                            store.toast("已复制这一段 · " + fmtSize(plain.length.toLong()))
+                        })
+                    )
+            ) { MdBlockView(block) }
+        }
     }
+}
+
+/** 单块再切小段：一个超长段落/代码块本身也可能高到撑爆约束（30 万像素级就抛）。 */
+private const val CHUNK = 2_400
+
+/** 代码类后缀用等宽字体；文档类保持正文字体。 */
+private fun isCodeish(name: String): Boolean {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext in setOf(
+        "ts", "tsx", "mts", "js", "jsx", "cjs", "mjs", "json", "jsonc", "kt", "kts", "java",
+        "py", "go", "rs", "c", "h", "cpp", "hpp", "cs", "rb", "php", "sh", "bash", "bat", "cmd",
+        "ps1", "mjs", "css", "scss", "html", "xml", "yml", "yaml", "toml", "ini", "conf", "gradle", "lock"
+    )
 }
 
 /** 普通文本/代码：逐行渲染（一行一块），长文件也不崩。 */

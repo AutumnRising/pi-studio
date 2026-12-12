@@ -148,6 +148,12 @@ class Store(val prefs: Prefs, val api: Api) {
     // —— 路由 ——
     var tab by mutableStateOf("chats")
     var chatPaneId by mutableStateOf<String?>(null)
+    /**
+     * 正在「选择文字」的那一条（按列表项 key 认）。**一次只允许一条**：
+     * 多条同时可选会互相抢手势，用户也看不出复制的是哪段。空 = 没有。
+     * 默认不是选择模式：`SelectionContainer` 会接管文字上的手势，而我们有长按菜单、链接、图片三样都要用。
+     */
+    var selectingKey by mutableStateOf("")
     var filesPath by mutableStateOf("")
     var mePage by mutableStateOf("")
     /** 绑定磁盘文件夹（跨页路由，放在根上） */
