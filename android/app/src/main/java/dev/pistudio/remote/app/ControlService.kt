@@ -110,8 +110,16 @@ class ControlService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            // 默认不抢焦点：一弹出来就把他的输入法顶掉是错的（他要打字时才要焦点）
+            // 默认不抢焦点：一弹出来就把他的输入法顶掉是错的（他要打字时才要焦点）。
+            // FLAG_NOT_TOUCH_MODAL 是真机报出来的（他 17:52：“他好像截拦了其他浮窗，我动不了系统的小窗功能”）：
+            // 没有这个 flag 就是**“摸到我外面也算我的”**——实测 `dumpsys window` 里我这个窗口只有
+            // `fl=NOT_FOCUSABLE LAYOUT_IN_SCREEN`（没 NOT_TOUCH_MODAL），而屏幕上的系统小窗、别的浮窗全部被我吞了。
+            // 卡片里而我的触摸照常进来（拖动/输入/按钮不受影响），卡片外的交给后面。
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                // 配合上一行：外面的触摸交给后面的窗口，同时我还能收到一个 ACTION_OUTSIDE。
+                // 他 17:55：“点窗口外的地方就应该消除指针”——以前只有按发送/停止才收键盘，没有“点外面就收”这条路。
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -197,6 +205,12 @@ class ControlService : Service() {
         box.addView(row)
 
         root = box
+        // 点卡片外面 = 收起键盘、把焦点还给他（上一行那个 flag 才会把这一下递进来）。
+        // 返回 false：这只是“顺便看一眼”，不要把事件吃了。
+        box.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_OUTSIDE) releaseFocusForInput()
+            false
+        }
         runCatching { wm.addView(box, p) }.onFailure { AppLog.w("浮窗没挂上（大概是没有悬浮窗权限）", it) }
     }
 
