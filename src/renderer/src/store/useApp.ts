@@ -1488,12 +1488,25 @@ export const useApp = create<AppState>((set, get) => ({
         break
       }
       case 'process_exit': {
+        // **不许只用退出码**。主进程已经把 stderr 尾部发过来了（`piManager.emitExit`），
+        // 而 pi 自己崩的时候能说得清原因的东西全在这里头。
+        // 只在异常退出时拼上（正常退出码不添噪）；单行、截断，完整尾部在 `%APPDATA%\pi-studio\logs\pi-exit.log`。
+        const base =
+          event.error || (event.code ? `pi 进程退出（code=${event.code}）` : 'pi 进程已结束')
+        const abnormal = Boolean(event.error) || (typeof event.code === 'number' && event.code !== 0)
+        const tailLine = abnormal
+          ? String(event.stderr || '')
+              .split('\n')
+              .map((l) => l.trim())
+              .filter(Boolean)
+              .pop() || ''
+          : ''
         patchPane((p) => ({
           ...p,
           streaming: false,
           live: null,
           status: 'error',
-          error: event.error || (event.code ? `pi 进程退出（code=${event.code}）` : 'pi 进程已结束'),
+          error: tailLine ? `${base} · ${tailLine.slice(0, 300)}` : base,
           activityAt: Date.now()
         }))
         break

@@ -1,7 +1,10 @@
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, statSync } from 'node:fs'
+import { appendFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { PiRecord } from '@shared/types'
+import { userDataDir } from './paths'
 
 const execFileAsync = promisify(execFile)
 
@@ -41,6 +44,9 @@ export class PiSession {
   private sink: EventSink
   private closed = false
   private stderrTail: string[] = []
+  /** 只是诊断用：异常退出时要跟着一行日志，所以存在字段里 */
+  private cwd = ''
+  private sessionFile = ''
 
   constructor(paneId: string, sink: EventSink) {
     this.paneId = paneId
@@ -57,6 +63,8 @@ export class PiSession {
 
   async start(options: PiStartOptions, command: string): Promise<{ sessionId?: string; sessionFile?: string; model?: PiRecord }> {
     if (!existsSync(options.cwd)) throw new Error(`项目目录不存在：${options.cwd}`)
+    this.cwd = options.cwd
+    this.sessionFile = options.sessionFile || ''
     const args = ['--mode', 'rpc']
     if (options.sessionFile) args.push('--session', options.sessionFile)
     if (options.modelKey) {
@@ -146,6 +154,35 @@ export class PiSession {
       error: error ?? null,
       stderr: this.stderrTail.slice(-12).join('\n')
     })
+    this.writeExitDiary(code, signal, error)
+  }
+
+  /**
+   * pi 自己退出的时候（不是我们 `stop()` 的——那条路会先把 `closed` 置位，这里直接 return），
+   * 把退出码与 stderr 尾部落到 `userData/logs/pi-exit.log`。
+   * 为什么需要：面板只会说「pi 进程退出（code=1）」，而真正说得清原因的东西全在 stderr 里；
+   * 不落盘的话下次用户报「怎么断连了」，我除了猜没有任何证据（2026-12-12 就是这样）。
+   * 不做查看器 UI、不加开关；超过 1MB 就把旧的改名为 `.prev`，只保留最近这一段。
+   */
+  private writeExitDiary(code: number | null, signal: NodeJS.Signals | null, error?: string): void {
+    try {
+      const dir = join(userDataDir(), 'logs')
+      mkdirSync(dir, { recursive: true })
+      const file = join(dir, 'pi-exit.log')
+      try {
+        if (existsSync(file) && statSync(file).size > 1024 * 1024) renameSync(file, `${file}.prev`)
+      } catch {
+        // 轮转失败不影响记录本身
+      }
+      const block =
+        `[${new Date().toISOString()}] pane=${this.paneId} code=${code ?? 'null'} signal=${signal ?? '-'}\n` +
+        `cwd=${this.cwd}\nsession=${this.sessionFile || '-'}\n` +
+        (error ? `error=${error}\n` : '') +
+        `stderr（最后 ${Math.min(this.stderrTail.length, 40)} 行）：\n${this.stderrTail.join('\n') || '（没有输出）'}\n\n`
+      void appendFile(file, block, 'utf8').catch(() => undefined)
+    } catch {
+      // 诊断日志写不下去不能影响会话本身
+    }
   }
 
   private consume(chunk: string): void {
