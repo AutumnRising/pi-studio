@@ -44,6 +44,8 @@ export class PiSession {
   private sink: EventSink
   private closed = false
   private stderrTail: string[] = []
+  /** 已经答过的询问 id（一条询问会同时弹在桌面和手机上，只算第一个答案） */
+  private answeredUi = new Set<string>()
   /** 只是诊断用：异常退出时要跟着一行日志，所以存在字段里 */
   private cwd = ''
   private sessionFile = ''
@@ -240,11 +242,25 @@ export class PiSession {
 
   respondUi(response: PiRecord): void {
     if (!this.child || this.closed) return
-    try {
-      this.child.stdin.write(`${JSON.stringify({ type: 'extension_ui_response', ...response })}\n`, 'utf8')
-    } catch {
-      // ignore
+    const id = String(response?.id ?? '')
+    // 一条询问会同时弹在桌面与手机上（有意的一对多）。**谁先答算谁**：第二个答案丢掉，
+    // 否则 pi 会收到两份 response（一边「允许」一边「拒绍」时结果就看运气）。
+    if (!id || !this.answeredUi.has(id)) {
+      if (id) {
+        this.answeredUi.add(id)
+        // 会话可能跑很长，留个上限就够（只用来挡“同一秒重复点”）
+        if (this.answeredUi.size > 64) this.answeredUi.delete(this.answeredUi.values().next().value as string)
+      }
+      try {
+        this.child.stdin.write(`${JSON.stringify({ type: 'extension_ui_response', ...response })}\n`, 'utf8')
+      } catch {
+        // ignore
+      }
     }
+    // **「作废」也要广播**：两端都弹是设计，但旧版只有“本地自己答了”才清卡片，
+    // 另一端的弹窗就永远挂着（2026-12-12 他报的“手机点了、电脑弹窗还在”）。
+    // 重复答案也广播，让后到的那一份同样把卡片收掉。
+    this.sink(this.paneId, { type: 'extension_ui_resolved', id })
   }
 
   async stop(): Promise<void> {

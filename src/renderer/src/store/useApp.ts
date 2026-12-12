@@ -1487,6 +1487,12 @@ export const useApp = create<AppState>((set, get) => ({
         get().handleExtensionUi(paneId, event as ExtensionUiRequest)
         break
       }
+      case 'extension_ui_resolved': {
+        // 另一台设备答完了 → 这张卡片作废。**按 id 匹配**：别把之后新来的询问误清掉。
+        const id = String(event.id ?? '')
+        patchPane((p) => (p.pendingUi && p.pendingUi.id === id ? { ...p, pendingUi: undefined } : p))
+        break
+      }
       case 'process_exit': {
         // **不许只用退出码**。主进程已经把 stderr 尾部发过来了（`piManager.emitExit`），
         // 而 pi 自己崩的时候能说得清原因的东西全在这里头。

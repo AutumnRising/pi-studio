@@ -1095,6 +1095,13 @@ export class RemoteManager {
     const type = String(event?.type ?? '')
     if (!this.registry.get(paneId)) return
 
+    // 扩展询问被另一端答掉了 → 把“作废”广播给手机（主进程是两端的汇聚点，两条路都经过这里）。
+    // 手机自己答的那一份本地已经先清了，这条到达时无事可做（幂等）。
+    if (type === 'extension_ui_resolved') {
+      this.server.broadcast('ui-resolved', { paneId, id: String(event.id ?? '') })
+      return
+    }
+
     if (type === 'message_start' && event.message?.role === 'assistant') {
       this.live.set(paneId, { text: '', thinking: '', tools: [] })
       // 新一轮开始：预填充计时从这里起（usage.input 就是本次要预填充的 token 数）

@@ -489,6 +489,15 @@ class Store(val prefs: Prefs, val api: Api) {
                 }
             }
 
+            // 3.0.35：另一端答完了要把这张卡片收掉。以前只有“本地自己答了”才清，
+            // 所以电脑上点了手机还挂（手机点了电脑也挂）——同一个 bug 的两个方向。
+            "ui-resolved" -> {
+                val id = data.optString("paneId")
+                val reqId = data.optString("id")
+                val cur = chat(id).ui
+                if (cur != null && cur.id == reqId) chat(id).ui = null
+            }
+
             "notice" -> toast(data.optString("message"))
         }
         return true
