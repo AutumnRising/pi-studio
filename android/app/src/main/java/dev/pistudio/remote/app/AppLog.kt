@@ -1,21 +1,46 @@
 package dev.pistudio.remote.app
 
+import android.content.Context
 import android.util.Log
+import java.io.File
+import java.io.FileOutputStream
 
 /**
- * 一行日志的两个去处：logcat（连着调试桥时看）+ **内存里留最近这些行**（没调试桥时由诊断上报带给电脑）。
+ * 一行日志的三个去处：logcat（连着调试桥时看）+ 内存环形缓冲 + **本机文件**。
  *
- * 为什么要把日志抄一份在内存里：Android 7 之后，普通 App 读不到日志流（`logcat` 要 `READ_LOGS`，
- * 那是签名级/开发用权限），所以「把自己的日志取回来」这条路只有拿到 root 之后才通
- * （见 `Diagnostics.probeRoot`）。没有 root 的用户也想让我看到崩溃前后发生了什么，就只能自己留一份。
+ * 为什么要落文件（2026-12-12，第一次真机上报就暴露出来）：上报里那个「App 内日志」只放内存的话，
+ * **崩溃之后永远是空的**——崩溃把进程杀了，下一个进程从空缓冲开始，正好在最需要看它的时候没内容。
+ * 所以运行中的日志必须留在进程外面；`Diagnostics.build()` 取的是这份文件的尾部。
  *
- * 只留过程，不当状态用：这份缓冲**不写进任何界面判据**（状态行仍然只读 `Store.syncLabel()`）。
+ * 顺带一条：每次启动往文件里写一行「— 启动 版本 —」当**运行边界**。
+ * 有了边界，一份日志才看得出「上一次运行停在哪一行、什么时候断的」，不然只是一堆没有时间序的字符串。
+ *
+ * 只留过程，不当状态用：这份日志**不写进任何界面判据**（状态行仍然只读 `Store.syncLabel()`）。
  */
 object AppLog {
 
     private const val TAG = "pi-remote"
-    private const val MAX = 240
+    private const val MAX_MEM = 240
+    /** 文件超过这个大小就裁（留尾部）；这种日志不该把磁盘吃满 */
+    private const val MAX_FILE = 200 * 1024
+    private const val KEEP_FILE = 100 * 1024
+
     private val lines = ArrayDeque<String>()
+    private var file: File? = null
+
+    /** 在 `AppLocals.init` 末尾调一次；版本名显式传进来，不依赖那个对象初始化到哪一步 */
+    fun init(context: Context, versionName: String) {
+        val f = synchronized(this) {
+            if (file != null) return
+            val dir = File(context.filesDir, "logs")
+            if (!dir.exists()) dir.mkdirs()
+            val target = File(dir, "pi-remote.log")
+            trim(target)
+            file = target
+            target
+        }
+        boot("— 启动 ${versionName.ifEmpty { "?" }} —", f)
+    }
 
     /** 和原来直接写 `Log.w` 一样的调用形状（少一个 TAG 参数），换过来不改语义 */
     fun w(msg: String, t: Throwable? = null) {
@@ -23,13 +48,51 @@ object AppLog {
         add("W $msg" + (t?.let { " ← ${it.javaClass.simpleName}: ${it.message}" } ?: ""))
     }
 
-    private fun add(line: String) {
-        synchronized(lines) {
-            lines.addLast(line.take(400))
-            while (lines.size > MAX) lines.removeFirst()
+    /** 只写进文件、不刷 logcat 用（启动边界那种） */
+    private fun boot(msg: String, f: File) {
+        add(msg, f)
+    }
+
+    private fun add(line: String, forced: File? = null) {
+        val text = line.take(400)
+        val target = forced ?: synchronized(this) { file }
+        synchronized(this) {
+            lines.addLast(text)
+            while (lines.size > MAX_MEM) lines.removeFirst()
+        }
+        if (target != null) {
+            // 日志行都是「出事了才写」，量很小；直接追加，不值得为它起一条队列
+            runCatching {
+                FileOutputStream(target, true).use { it.write((text + "\n").toByteArray()) }
+            }
         }
     }
 
-    /** 给诊断上报用；复制出去，别让调用方碰到正在写的队列 */
-    fun snapshot(): List<String> = synchronized(lines) { lines.toList() }
+    /** 按字节裁。注意 `ByteArray.takeLast()` 返回的是 `List<Byte>`，不是字节数组——上一版写错了编译不过。 */
+    private fun trim(f: File) {
+        if (!f.exists() || f.length() <= MAX_FILE) return
+        runCatching {
+            val all = f.readBytes()
+            var cut = (all.size - KEEP_FILE).coerceAtLeast(0)
+            while (cut < all.size && all[cut] != '\n'.code.toByte()) cut++
+            val from = (cut + 1).coerceAtMost(all.size)
+            FileOutputStream(f).use { it.write(all, from, (all.size - from).coerceAtLeast(0)) }
+        }
+    }
+
+    /**
+     * 给诊断上报用的日志尾巴。**优先读文件**——崩溃之后内存里什么都没有，
+     * 而文件里正好留着上一次运行到崩溃之前那几行。
+     */
+    fun tail(limit: Int = 150): List<String> {
+        val f = synchronized(this) { file }
+        if (f != null && f.exists() && f.length() > 0L) {
+            val fromFile = runCatching {
+                // Sequence 没有 takeLast（上一版直接在这编译不过）：先 lines() 成 List 再取尾部
+                f.readText().lines().filter { it.isNotBlank() }.takeLast(limit)
+            }.getOrNull()
+            if (!fromFile.isNullOrEmpty()) return fromFile
+        }
+        return synchronized(this) { lines.takeLast(limit) }
+    }
 }

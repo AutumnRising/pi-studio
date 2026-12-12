@@ -288,8 +288,17 @@ class Store(val prefs: Prefs, val api: Api) {
         if (autoReported) return
         autoReported = true
         scope.launch {
-            val latest = withContext(Dispatchers.IO) { Diagnostics.latestNotable(prefs.appContext) } ?: return@launch
-            if (latest.first <= prefs.lastExitReportedAt) return@launch
+            // 每一步都留痕：“为什么没自动报”得能回答，不能让我只能猜（15:12 那次就只能猜）
+            val latest = withContext(Dispatchers.IO) { Diagnostics.latestNotable(prefs.appContext) }
+            if (latest == null) {
+                AppLog.w("自动上报没做：这台近期没有值得看的退出记录")
+                return@launch
+            }
+            if (latest.first <= prefs.lastExitReportedAt) {
+                AppLog.w("自动上报没做：最近异常退出（${latest.second}）已经报过了")
+                return@launch
+            }
+            AppLog.w("自动上报：发现未上报的异常退出（${latest.second}）")
             reportDiagnostics(manual = false)
         }
     }

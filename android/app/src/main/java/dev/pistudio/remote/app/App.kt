@@ -51,6 +51,8 @@ object AppLocals {
         this.store = Store(prefs, api)
         this.versionCode = versionCode
         this.versionName = versionName
+        // 放最后：日志文件要知道自己跑的是哪个版本（启动边界那一行就是版本名）
+        AppLog.init(prefs.appContext, versionName)
     }
 }
 

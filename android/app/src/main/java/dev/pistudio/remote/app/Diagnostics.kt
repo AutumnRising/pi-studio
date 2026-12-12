@@ -61,9 +61,13 @@ object Diagnostics {
     private fun fmt(ms: Long): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))
 
-    /** 最近一次「值得看」的退出；没有就返回 null（自动上报只在这种时候自己动） */
+    /**
+     * 最近一次「值得看」的退出；没有就返回 null（自动上报只在这种时候自己动）。
+     * **窗口要大**（30，不是 5）：每次覆盖安装都会新增一条「包更新」，把真的崩溃顶出窗口——
+     * 15:12 就是这么漏报的：13:36 那条崩溃还在，只是排到第 5 条以后了。
+     */
     fun latestNotable(context: Context): Pair<Long, String>? {
-        val rows = recentExits(context, 5)
+        val rows = recentExits(context, 30)
         val first = rows.firstOrNull { it.optBoolean("notable") } ?: return null
         return (first.optLong("atMs")) to first.optString("reasonLabel")
     }
@@ -169,7 +173,9 @@ object Diagnostics {
     /** 整包内容。调用方在 IO 线程上跑（里面有进程调用与文件流）。 */
     fun build(context: Context): JSONObject {
         val root = probeRoot()
-        val exits = recentExits(context, 6)
+        // 上报里的退出列表要和 `latestNotable` 的口径一致（它扫 30 条）。
+        // 上一版这里取 6 条，自相矛盾地发出一份「因崩溃而报」却写着「没有值得看的退出」的报表（15:15 实测）。
+        val exits = recentExits(context, 20)
         val o = JSONObject()
             .put("kind", "device-diagnostics")
             .put("collectedAt", fmt(System.currentTimeMillis()))
@@ -189,7 +195,7 @@ object Diagnostics {
             .put("paired", AppLocals.prefs.paired)
             .put("root", root)
             .put("exits", JSONArray(exits))
-            .put("log", JSONArray(AppLog.snapshot()))
+            .put("log", JSONArray(AppLog.tail(150)))
         if (Build.VERSION.SDK_INT < 30) o.put("exitsNote", "这台系统的 API 低于 30，取不到历史退出原因")
         rootLogcat(root)?.let { o.put("logcat", it) }
         return o
