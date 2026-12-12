@@ -513,7 +513,12 @@ private fun AssistantBlock(
             if (message.text.isNotBlank() || message.images.isNotEmpty()) Spacer(Modifier.height(8.dp))
         }
         if (message.text.isNotEmpty()) {
-            MarkdownBody(message.text, projectPath, onImage, onLong)
+            // **正文的手势不在这一层**：`Markdown.kt` 的 `ParagraphText` 自己挂了 `detectTapGestures`
+            // （要点链接、要长按菜单），那才是他 13:40 / 13:54 拍到的那个菜单的来源 ——
+            // 我前两版挡的都是外面这层的 `combinedClickable`，压根没挡到它。
+            // 选择文字期间把 `onLong` 传 null：`ParagraphText` 就不注册 `onLongPress`，
+            // 那个长按整个让给选区（实测：`onLongPress` 为 null 时长按能起选区，文件页就是这么走的）。
+            MarkdownBody(message.text, projectPath, onImage, if (selecting || longBlocked) null else onLong)
         }
         if (message.images.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
