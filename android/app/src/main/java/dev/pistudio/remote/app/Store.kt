@@ -117,6 +117,8 @@ class Store(val prefs: Prefs, val api: Api) {
     companion object {
         // 服务端每 15 秒一条 `: ping` 心跳，静默阈值必须大于它，否则永远判成「要降级轮询」
         const val IDLE_TO_POLL_MS = 40_000L
+        /** 安静到这一步就**重建连接**，不只是降级轮询。“只降级”就是“能同步、不能驱动”不自愈的根（2026-12-12）。 */
+        const val STREAM_REBUILD_MS = 90_000L
         const val TICK_MS = 5_000L
         /**
          * 距最后一次**成功同步**超过这么久就是掉线。
@@ -257,6 +259,7 @@ class Store(val prefs: Prefs, val api: Api) {
     private var eventJob: Job? = null
     private var tickerJob: Job? = null
     private var lastEventAt = 0L
+    private var lastStreamRebuildAt = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private var watchdogOn = false
     private var lastErrLogAt = 0L
@@ -633,6 +636,19 @@ class Store(val prefs: Prefs, val api: Api) {
                     streamingBySse = false
                     // 流看起来死了：整份重拉一次
                     pollOnce(full = true)
+                    // **只降级不重建 = “能同步、不能驱动”不自愈**：今天两次卡在这里（手机明明在同步、屏幕上绿点也亮，
+                    // 但 `/api/local/devices` 是空的，任何指令都递不外去），最后还是靠用户点/我换 adb 才恢复。
+                    // 这里的 quiet 是**真信号不是“空闲”**：`: ping` 也走 onEvent（`when` 之前就更新了 lastEventAt），
+                    // 所以流活着就一定每 15 秒刷新它；安静到 90s 以上 = 连心跳都没了，重建不会拆掉健康的流。
+                    // 自己也要限速：一次网络抖动别让循环拆十几次连接。
+                    if (connected && quiet > STREAM_REBUILD_MS &&
+                        System.currentTimeMillis() - lastStreamRebuildAt > STREAM_REBUILD_MS
+                    ) {
+                        lastStreamRebuildAt = System.currentTimeMillis()
+                        AppLog.w("事件流静默 ${quiet / 1000}s（连心跳都没有）：主动重建连接")
+                        closeStreamForRestart()
+                        startEventLoop()
+                    }
                 } else {
                     streamingBySse = true
                     // SSE 活着也要对账：事件丢了是静默的，不会报错

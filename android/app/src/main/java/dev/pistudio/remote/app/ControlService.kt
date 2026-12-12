@@ -89,7 +89,11 @@ class ControlService : Service() {
 
     private fun card(): GradientDrawable = GradientDrawable().apply {
         // 半透明深底：浮在别人 App 上面，浅底会在浅色页面上“糊”掉；这是浮窗，不参与 App 的配色分层
-        setColor(Color.parseColor("#D91B1C1F"))
+        // 但**不能只给 85%（原来的 `#D9`）**：落在白底文字页上时，背景正文会透过卡片，
+        // 浮窗自己那两行白字跟它糊成一堆（2026-12-12 21:13 实拍，`_shots/ol-real.png`）。
+        // 不靠“默认位置挑个不压字的地方”解决：位置由用户拖，拖到哪都不该出现读不清；也不改成全不透：
+        // 深色浮窗是为了跟页面内容区分（“挂在最上层”），白底会看起来是一体的。
+        setColor(Color.parseColor("#F21B1C1F"))
         cornerRadius = dp(14f).toFloat()
     }
 
