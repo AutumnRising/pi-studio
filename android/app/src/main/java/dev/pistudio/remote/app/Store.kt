@@ -229,6 +229,10 @@ class Store(val prefs: Prefs, val api: Api) {
         connected = true
         toldForeground = true
         startWatchdog()
+        // 先把自己那条流关掉，再清池：`evictConnections()` 会把承载事件流的连接一起丢掉，
+        // 于是旧秩序「evict 先跑」就会把还在跳的流杀成 `stream was reset: CANCEL`，
+        // 事件循环把它当成「事件流断开」→ 界面刷一下「轮询模式」（2026-12-12 他报的「一会轮询一会已连接」就是这个）。
+        closeStreamForRestart()
         // 回到前台：网络可能已经换了（WiFi ↔ 4G），池里那些半开连接只会让每个请求都先等满超时
         api.evictConnections()
         refreshState()
@@ -237,6 +241,18 @@ class Store(val prefs: Prefs, val api: Api) {
         // 否则后台期间生成的消息永远看不到（要等用户自己发一条才被顶出来）
         resyncAfterGap()
         startEventLoop()
+    }
+
+    /** 我们自己要重建这条流。标一下，事件循环就知道「这不是隧道断了」 */
+    private var closingStream = false
+
+    private fun closeStreamForRestart() {
+        closingStream = true
+        eventJob?.cancel()
+        eventJob = null
+        tickerJob?.cancel()
+        tickerJob = null
+        api.cancelStream()
     }
 
     fun stop() {
@@ -393,10 +409,14 @@ class Store(val prefs: Prefs, val api: Api) {
                         handleUnpaired()
                         break
                     }
-                    // 不留痕迹的话，「为什么降级成轮询」在线上根本查不出来
-                    android.util.Log.w("pi-remote", "事件流断开，降级轮询", e)
+                    // 只给「真故障」留痕。两种不算：作业已经取消（我们不要了）、以及我们自己 `cancelStream()` 杀的。
+                    // 以前这两种也写成「事件流断开，降级轮询」，今天两次排查都被它带偏。
+                    if (isActive && !closingStream) {
+                        android.util.Log.w("pi-remote", "事件流断开，降级轮询", e)
+                    }
                     false
                 }
+                closingStream = false
                 streamingBySse = false
                 if (!isActive) break
                 // 这条流结束了（报错 / 服务端关闭 / 读超时）：先把落下的补回来，再重连
@@ -412,6 +432,9 @@ class Store(val prefs: Prefs, val api: Api) {
                 val quiet = System.currentTimeMillis() - lastEventAt
                 if (quiet > IDLE_TO_POLL_MS) {
                     // 一上来 lastEventAt 还是 0，别把「刚启动」当成「流断了」
+                    // 「实时/轮询」不再作为界面状态（那是实现细节，而且每次回前台都会抖一下），
+                    // 但真要查「这条隧道能不能撑住 SSE」，得有个地方说一声：只写日志，并且只在真的转过去那一次写。
+                    if (streamingBySse) logOncePerMinute("事件流静默 ${quiet / 1000}s，本轮改用整份拉")
                     streamingBySse = false
                     // 流看起来死了：整份重拉一次
                     pollOnce(full = true)
@@ -601,11 +624,21 @@ class Store(val prefs: Prefs, val api: Api) {
      * 对账每 5 秒一次（pollOnce），所以「已同步」是真能说「服务端最新的我拿到了」；
      * 别拿 streamingBySse 当判据——SSE 安静超过 40 秒就会标成轮询，那样会永远显示「同步中」。
      */
-    fun syncLabel(): String = when {
-        // 先问掉线（含"停摆"）：以前只问 offline，请求根本没发出时这里会永远显示「同步中…」
-        offline || showStalled() -> "连不上电脑 · 点按重试"
-        syncing || lastSyncAt == 0L || System.currentTimeMillis() - lastSyncAt > 20_000 -> "同步中…"
+    fun syncLabel(): String = when (syncSeverity()) {
+        2 -> "连不上电脑 · 点按重试"
+        1 -> "同步中…"
         else -> "已同步"
+    }
+
+    /**
+     * 状态行的颜色档位：0 正常 / 1 待定 / 2 断。**和 `syncLabel()` 共用一份判据**，
+     * 否则「我的」页自己再算一套就会出现顶栏说「已同步」、下面说「轮询模式」那种两张嘴（本次就是这个）。
+     */
+    fun syncSeverity(): Int = when {
+        offline || showStalled() -> 2
+        // `syncing` 保留：正在主动同步时说「同步中…」比说「已同步」准确（原顶栏就是这三条）
+        syncing || lastSyncAt == 0L || System.currentTimeMillis() - lastSyncAt > 20_000 -> 1
+        else -> 0
     }
 
     /** 用户点「连接中断」那一行：丢掉旧连接、立刻重连 + 补拉 */

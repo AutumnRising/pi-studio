@@ -623,8 +623,23 @@ class Api(val prefs: Prefs) {
 
     // —— SSE：阻塞读流，交给调用方决定重连 ——
 
+    /** 当前事件流。留着是为了能**主动**关它，见 `cancelStream()`。 */
+    @Volatile
+    private var streamCall: okhttp3.Call? = null
+
+    /**
+     * 主动结束事件流。
+     * 不这样做的话只能靠 `evictConnections()` 把连接一并拆掉，而那条流是被我们自己杀的，
+     * 事件循环却会把它记成「事件流断开，降级轮询」——界面跟着抖一下「轮询模式」（2026-12-12 就是这条）。
+     */
+    fun cancelStream() {
+        streamCall?.cancel()
+        streamCall = null
+    }
+
     fun events(onEvent: (String, JSONObject) -> Boolean): Boolean {
         val call = streamClient.newCall(request("GET", "/api/events", null))
+        streamCall = call
         var source: okio.BufferedSource? = null
         try {
             val response = call.execute()
@@ -674,6 +689,7 @@ class Api(val prefs: Prefs) {
                 source?.close()
             } catch (_: Exception) {
             }
+            if (streamCall === call) streamCall = null
         }
     }
 

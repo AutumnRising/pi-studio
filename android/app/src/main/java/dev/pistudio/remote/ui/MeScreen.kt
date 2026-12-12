@@ -99,27 +99,22 @@ private fun MeHome() {
                 Spacer(Modifier.height(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    // 判据必须是「距最后一次成功同步多久」，不能只问 offline：
-                    // 两个循环停摆时没有任何请求会抛错，只看 offline 就会永远写着「已连接」。
-                    // 2026-12-11 那个「一直是轮询模式」的报告一直挂着，就是这一行在说谎。
+                    // 这一行**只读 `store.syncLabel()`**，和顶栏共用一份判据：
+                    // 以前这里自己写了「实时推送 / 轮询模式」三分支，拿的是 `streamingBySse`，
+                    // 而那个值每次回前台都会被我们自己关掉流的动作刷成 false——
+                    // 于是顶栏说「已同步」、这里说「轮询模式」，看起来就是「连接一会儿好一会儿坏」。
+                    // 用户要的是「我看到的是不是最新的」，不是我们此刻用哪种传输。
                     modifier = Modifier.clickable { store.retrySync() }
                 ) {
                     StatusDot(
-                        when {
-                            store.offline || store.showStalled() -> Pi.Danger
-                            store.streamingBySse -> Pi.Ok
+                        when (store.syncSeverity()) {
+                            2 -> Pi.Danger
+                            0 -> Pi.Ok
                             else -> Pi.Warn
                         }
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(
-                        when {
-                            store.offline || store.showStalled() -> "连不上电脑 · 点按重试"
-                            store.streamingBySse -> "已连接 · 实时推送"
-                            else -> "已连接 · 轮询模式"
-                        },
-                        style = Pi.Caption
-                    )
+                    Text(store.syncLabel(), style = Pi.Caption)
                 }
             }
         }
