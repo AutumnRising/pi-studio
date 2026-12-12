@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
@@ -42,6 +44,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.pistudio.remote.app.AppLocals
@@ -298,12 +301,43 @@ private fun entryMenu(
     return items
 }
 
+/**
+ * 打开的文件：默认是**只读文档预览**，想改再点「编辑」。
+ *
+ * 为什么默认不是编辑器：`Field`（TextField）会把整篇文本测成**一个**超高元素，
+ * 42KB 的 README 就是 30 万像素高，Compose 的约束表示不了直接抛
+ * `Can't represent a width of 0 and height of 307985 in Constraints` ——
+ * 这就是 2026-12-12 他点文件闪退的原因（不是“某些文件坏了”，是任何足够大的文件都会碰）。
+ * 预览改成逐块/逐行的 LazyColumn，只渲染屏上那几条 → 多大都不崩；
+ * 整份编辑仍然卡在 `EDIT_LIMIT` 以内：**不是怕崩，是保存会整份写回**，
+ * 手机上只看到前半却存回去，等于把后半抹掉了（宁可不给编辑，不可默默丢内容）。
+ */
+private const val EDIT_LIMIT = 200_000
+
+/** 单块再切小段：一个超长段落/代码块本身也可能高到撑爆约束。 */
+private const val CHUNK = 2_400
+
+/** 代码类后缀用等宽字体；文档类保持正文字体。 */
+private fun isCodeish(name: String): Boolean {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext in setOf(
+        "ts", "tsx", "mts", "js", "jsx", "cjs", "mjs", "json", "jsonc", "kt", "kts", "java",
+        "py", "go", "rs", "c", "h", "cpp", "hpp", "cs", "rb", "php", "sh", "bash", "bat", "cmd",
+        "ps1", "mjs", "css", "scss", "html", "xml", "yml", "yaml", "toml", "ini", "conf", "gradle", "lock"
+    )
+}
+
 @Composable
 private fun FileEditor(content: dev.pistudio.remote.net.FileContent) {
     val store = AppLocals.store
     var text by remember(content.path, content.text) { mutableStateOf(content.text) }
     var dirty by remember(content.path) { mutableStateOf(false) }
+    var editing by remember(content.path) { mutableStateOf(false) }
+    var warnedDiscard by remember(content.path) { mutableStateOf(false) }
     val editable = !content.binary && !content.truncated
+    val tooBig = text.length > EDIT_LIMIT
+    val ext = content.name.substringAfterLast('.', "").lowercase()
+    val isMarkdown = ext == "md" || ext == "markdown" || ext == "mdx"
 
     Column(
         Modifier
@@ -312,28 +346,61 @@ private fun FileEditor(content: dev.pistudio.remote.net.FileContent) {
     ) {
         PiTopBar(
             title = content.name,
-            subtitle = if (content.binary) "二进制文件" else if (content.truncated)
-                "内容过长，只显示开头（不能直接保存）" else fmtSize(content.size),
-            onBack = { store.closeFile() },
+            subtitle = when {
+                content.binary -> "二进制文件"
+                content.truncated -> "内容过长，只显示开头（不能直接保存）"
+                editing -> "编辑中 · 改完点保存"
+                tooBig -> fmtSize(content.size) + " · 手机上只做查看"
+                else -> fmtSize(content.size)
+            },
+            onBack = {
+                // 有没保存的改动时，返回不默不作声丢掉：第一次只提醒，再点一次才真的走
+                if (editing && dirty && !warnedDiscard) {
+                    warnedDiscard = true
+                    store.toast("改动还没保存 · 再点一次返回就放弃（或先点保存）")
+                } else {
+                    store.closeFile()
+                }
+            },
             actions = {
-                if (editable) {
+                if (editable && !editing) {
+                    // 不置灰成一个“点了没反应”的钮：太大了也要说出口
+                    IconText(
+                        Icons.Filled.Edit,
+                        if (tooBig) "文件太大，手机上不编辑" else "编辑",
+                        {
+                            if (tooBig) store.toast(
+                                "这个文件 " + fmtSize(content.size) + "，手机上只做查看；要改请在电脑上改"
+                            ) else {
+                                editing = true
+                                warnedDiscard = false
+                            }
+                        },
+                        tint = if (tooBig) Pi.Text3 else Pi.Text2
+                    )
+                }
+                if (editing) {
                     IconText(
                         Icons.Filled.Save,
                         "保存",
-                        { store.saveFile(content.path, text) },
+                        {
+                            store.saveFile(content.path, text)
+                            editing = false
+                            dirty = false
+                        },
                         tint = if (dirty) Pi.Accent else Pi.Text3
                     )
                 }
             }
         )
-        if (content.binary) {
-            EmptyState(
+        when {
+            content.binary -> EmptyState(
                 icon = Icons.Filled.Description,
                 title = "这是二进制文件",
-                hint = "长按文件可以导出到手机查看。"
+                hint = "长按文件可以导出到手机，再用手机里的应用打开（Word/PDF 这类文件由那些应用负贡）。"
             )
-        } else {
-            Column(
+
+            editing -> Column(
                 Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
@@ -352,6 +419,56 @@ private fun FileEditor(content: dev.pistudio.remote.net.FileContent) {
                         .background(androidx.compose.ui.graphics.Color.Transparent)
                 )
             }
+
+            isMarkdown -> DocBlocks(text)
+            else -> DocLines(text, isCodeish(content.name))
+        }
+    }
+}
+
+/** Markdown 文档：逐块渲染。长段落/代码块先切成小段，避免单块本身太高。 */
+@Composable
+private fun DocBlocks(text: String) {
+    val blocks = remember(text) {
+        splitMarkdown(text).flatMap { block ->
+            when (block) {
+                is MdBlock.Paragraph ->
+                    if (block.text.length <= CHUNK) listOf(block)
+                    else block.text.chunked(CHUNK).map { MdBlock.Paragraph(it) }
+
+                is MdBlock.Code ->
+                    if (block.code.length <= CHUNK) listOf(block)
+                    else block.code.chunked(CHUNK).map { MdBlock.Code(block.lang, it) }
+
+                else -> listOf(block)
+            }
+        }
+    }
+    LazyColumn(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = Pi.PagePad),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(vertical = Pi.PagePad)
+    ) {
+        items(blocks.size) { MdBlockView(blocks[it]) }
+    }
+}
+
+/** 普通文本/代码：逐行渲染（一行一块），长文件也不崩。 */
+@Composable
+private fun DocLines(text: String, mono: Boolean) {
+    val lines = remember(text) { text.split("\n") }
+    val style = if (mono) Pi.Small.copy(fontFamily = FontFamily.Monospace) else Pi.Small
+    LazyColumn(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = Pi.PagePad),
+        contentPadding = PaddingValues(vertical = Pi.PagePad)
+    ) {
+        items(lines.size) { index ->
+            // 空行要给个空字符，否则 LazyColumn 里那一行高度为 0，看上去代码错位
+            Text(lines[index].ifEmpty { " " }, style = style, color = Pi.Text)
         }
     }
 }

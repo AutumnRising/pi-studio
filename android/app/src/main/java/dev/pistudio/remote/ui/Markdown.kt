@@ -297,49 +297,64 @@ fun MarkdownBody(
 ) {
     val blocks = remember(text) { splitMarkdown(text) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        blocks.forEach { block ->
-            when (block) {
-                is MdBlock.Heading -> {
-                    val size = when (block.level) {
-                        1 -> 20.sp
-                        2 -> 18.sp
-                        3 -> 16.sp
-                        else -> 15.sp
-                    }
-                    Text(
-                        remember(block.text) { inlineMarkdown(block.text) },
-                        style = Pi.Body.copy(
-                            fontSize = size,
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = size * 1.45f
-                        )
-                    )
-                }
+        blocks.forEach { block -> MdBlockView(block, projectPath, onImageTap, onLong) }
+    }
+}
 
-                is MdBlock.Paragraph -> ParagraphText(block.text, onLong = onLong)
-                is MdBlock.Bullet -> BulletRow(block, onLong)
-                is MdBlock.Quote -> Row(Modifier.fillMaxWidth()) {
-                    Box(
-                        Modifier
-                            .width(3.dp)
-                            .background(Pi.LineStrong)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) { ParagraphText(block.text, color = Pi.Text2) }
-                }
-
-                is MdBlock.Code -> CodeBlock(block.code, block.lang)
-                MdBlock.Divider -> Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(Pi.Line)
-                )
-
-                is MdBlock.Table -> TableBlock(block.header, block.rows)
-                is MdBlock.Image -> MdImage(block.path, block.alt, projectPath, onImageTap)
+/**
+ * 只渲染**一个** Markdown 块。
+ * 公开是为了「文档视图」能在 LazyColumn 里逐块渲染：整篇塑成一个 Column 时，
+ * 大文件会被测成一条几万像素高的东西，Compose 的约束直接表示不了就崩
+ * （2026-12-12：点 `README.md` 闪退 `Can't represent a width of 0 and height of 307985 in Constraints`）。
+ * 聊天里不曝这个险是因为每条消息本来就短。
+ */
+@Composable
+fun MdBlockView(
+    block: MdBlock,
+    projectPath: String = "",
+    onImageTap: (String) -> Unit = {},
+    onLong: (() -> Unit)? = null
+) {
+    when (block) {
+        is MdBlock.Heading -> {
+            val size = when (block.level) {
+                1 -> 20.sp
+                2 -> 18.sp
+                3 -> 16.sp
+                else -> 15.sp
             }
+            Text(
+                remember(block.text) { inlineMarkdown(block.text) },
+                style = Pi.Body.copy(
+                    fontSize = size,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = size * 1.45f
+                )
+            )
         }
+
+        is MdBlock.Paragraph -> ParagraphText(block.text, onLong = onLong)
+        is MdBlock.Bullet -> BulletRow(block, onLong)
+        is MdBlock.Quote -> Row(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier
+                    .width(3.dp)
+                    .background(Pi.LineStrong)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) { ParagraphText(block.text, color = Pi.Text2) }
+        }
+
+        is MdBlock.Code -> CodeBlock(block.code, block.lang)
+        MdBlock.Divider -> Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Pi.Line)
+        )
+
+        is MdBlock.Table -> TableBlock(block.header, block.rows)
+        is MdBlock.Image -> MdImage(block.path, block.alt, projectPath, onImageTap)
     }
 }
 
