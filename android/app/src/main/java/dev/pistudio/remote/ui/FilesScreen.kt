@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -317,6 +318,8 @@ private fun FileEditor(content: dev.pistudio.remote.net.FileContent) {
     val store = AppLocals.store
     val context = androidx.compose.ui.platform.LocalContext.current
     var choosing by remember(content.path) { mutableStateOf(false) }
+    // 选择文字期间，系统返回键 = 退出选择，**不是退出这一页**（和会话页同一条规则：白选了就太亏）
+    BackHandler(enabled = choosing) { choosing = false }
     val ext = content.name.substringAfterLast('.', "").lowercase()
     val isMarkdown = ext == "md" || ext == "markdown" || ext == "mdx"
 
@@ -359,7 +362,9 @@ private fun FileEditor(content: dev.pistudio.remote.net.FileContent) {
                 hint = "长按文件可以导出到手机，再用手机里的应用打开（Word/PDF 这类文件由那些应用负责）。"
             )
         } else if (isMarkdown) {
-            Selectable(choosing) { DocBlocks(content.text) }
+            // 选择期间不再挂「长按复制这一段」：那个 combinedClickable 会和拖动选择抢同一批手势
+            // （会话页同样的问题，他 13:40 报的就是抢手势）。要复制整段等退出选择后再长按。
+            Selectable(choosing) { DocBlocks(content.text, copyOnLong = !choosing) }
         } else {
             Selectable(choosing) { DocLines(content.text, isCodeish(content.name)) }
         }
@@ -380,7 +385,7 @@ private fun blockPlain(block: MdBlock): String = when (block) {
 
 /** Markdown 文档：逐块渲染。长段落/代码块先切成小段，避免单块本身太高。 */
 @Composable
-private fun DocBlocks(text: String) {
+private fun DocBlocks(text: String, copyOnLong: Boolean = true) {
     val store = AppLocals.store
     val context = androidx.compose.ui.platform.LocalContext.current
     val blocks = remember(text) {
@@ -412,7 +417,7 @@ private fun DocBlocks(text: String) {
                 Modifier
                     .fillMaxWidth()
                     .then(
-                        if (plain.isBlank()) Modifier else Modifier.combinedClickable(onClick = {}, onLongClick = {
+                        if (plain.isBlank() || !copyOnLong) Modifier else Modifier.combinedClickable(onClick = {}, onLongClick = {
                             copyText(context, plain)
                             store.toast("已复制这一段 · " + fmtSize(plain.length.toLong()))
                         })

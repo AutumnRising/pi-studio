@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -113,6 +114,9 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
     val listState = rememberLazyListState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var follow by remember(paneId) { mutableStateOf(true) }
+
+    // 选择文字期间，系统返回键 = 退出选择，**不是退出这一页**（他实测：按返回直接离开会话，白选了）
+    BackHandler(enabled = store.selectingKey.isNotEmpty()) { store.selectingKey = "" }
 
     LaunchedEffect(paneId) {
         store.enterChat(paneId)
@@ -415,6 +419,9 @@ private fun MessageRow(
     onLong: () -> Unit,
     selecting: Boolean = false
 ) {
+    // 选择期间的长按一律不弹那个菜单：它是浮层，会盖在选择手柄上（他 13:40 的截图就是这样）。
+    // 上一版我只挡了「正在被选的那条」，漏了「选期间长按别条」——那才弹出菜单挡住选区。
+    val inSelect = AppLocals.store.selectingKey.isNotEmpty()
     when {
         // 读图类工具的结果：只有图、没有文字，之前会渲染成一个空灰块
         message.isNote && message.text.isBlank() && message.images.isNotEmpty() ->
@@ -422,19 +429,28 @@ private fun MessageRow(
 
         message.isNote && message.text.isBlank() -> Unit
         message.isNote -> NoteBlock(message)
-        message.isUser -> Selectable(selecting) { UserBubble(message, onImage, onLong, selecting) }
+        message.isUser -> Selectable(selecting) { UserBubble(message, onImage, onLong, selecting, inSelect) }
         else -> {
             // 只有一步、又没有正文的中间消息：整条不渲染。
             // 长任务里这种「想一句 + 调一个工具」一条接一条，就是刷屏的主体，
             // 它们本身没有任何信息量（用户：那些永远只有 1 步，就别显示了）。
             val noise = message.tools.size <= 1 && message.text.isBlank() && message.images.isEmpty()
-            if (!noise) Selectable(selecting) { AssistantBlock(message, projectPath, onLong, onImage, selecting) }
+            if (!noise) Selectable(selecting) { AssistantBlock(message, projectPath, onLong, onImage, selecting, inSelect) }
         }
     }
 }
 
 @Composable
-private fun UserBubble(message: Msg, onImage: (String) -> Unit, onLong: () -> Unit, selecting: Boolean = false) {
+private fun UserBubble(
+    message: Msg,
+    onImage: (String) -> Unit,
+    onLong: () -> Unit,
+    selecting: Boolean = false,
+    // 默认值直接读全局状态：**所有**调用点（普通消息、整轮、流式块）一起生效。
+    // 上一版我从 MessageRow 里显式传这个值，漏掉了流式块那条路径 —— 他 13:47 长按的正是
+    // 正在生成的那条，菜单照样弹出来盖住选区。默认值读 state 会跟着重组，不用调用点操心。
+    longBlocked: Boolean = AppLocals.store.selectingKey.isNotEmpty()
+) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(
             Modifier
@@ -442,7 +458,7 @@ private fun UserBubble(message: Msg, onImage: (String) -> Unit, onLong: () -> Un
                 .clip(RoundedCornerShape(14.dp, 14.dp, 4.dp, 14.dp))
                 .background(Pi.AccentSoft)
                 // 选择模式下不挂长按：那个手势要让给选区手柄，否则“长按菜单”会抢走“拖动选择”
-                .then(if (selecting) Modifier else Modifier.combinedClickable(onClick = {}, onLongClick = onLong))
+                .then(if (selecting || longBlocked) Modifier else Modifier.combinedClickable(onClick = {}, onLongClick = onLong))
                 .padding(horizontal = 13.dp, vertical = 10.dp)
         ) {
             if (message.text.isNotEmpty()) {
@@ -468,12 +484,16 @@ private fun AssistantBlock(
     projectPath: String,
     onLong: () -> Unit,
     onImage: (String) -> Unit,
-    selecting: Boolean = false
+    selecting: Boolean = false,
+    // 默认值直接读全局状态：**所有**调用点（普通消息、整轮、流式块）一起生效。
+    // 上一版我从 MessageRow 里显式传这个值，漏掉了流式块那条路径 —— 他 13:47 长按的正是
+    // 正在生成的那条，菜单照样弹出来盖住选区。默认值读 state 会跟着重组，不用调用点操心。
+    longBlocked: Boolean = AppLocals.store.selectingKey.isNotEmpty()
 ) {
     Column(
         Modifier
             .fillMaxWidth()
-            .then(if (selecting) Modifier else Modifier.combinedClickable(onClick = {}, onLongClick = onLong))
+            .then(if (selecting || longBlocked) Modifier else Modifier.combinedClickable(onClick = {}, onLongClick = onLong))
     ) {
         val thinking = message.thinking
         val usage = if (message.input > 0 || message.output > 0) {
