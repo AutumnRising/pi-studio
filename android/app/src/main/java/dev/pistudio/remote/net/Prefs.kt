@@ -74,6 +74,19 @@ class Prefs(context: Context) {
         get() = sp.getString("lastPaneId", "") ?: ""
         set(v) = sp.edit().putString("lastPaneId", v).apply()
 
+    /** 上一次「把诊断发给电脑」的时刻（0 = 从没报过）。只给界面看。 */
+    var lastReportAt: Long
+        get() = sp.getLong("lastReportAt", 0L)
+        set(v) = sp.edit().putLong("lastReportAt", v).apply()
+
+    /**
+     * 已经上报过的**最新那条**异常退出的时刻。自动上报只在「有比它更新的异常退出」时做，
+     * 否则每次开 App 都会把同一段历史崩溃重传一遍（上报不是免费的：它要跑 `su`、读堆栈）。
+     */
+    var lastExitReportedAt: Long
+        get() = sp.getLong("lastExitReportedAt", 0L)
+        set(v) = sp.edit().putLong("lastExitReportedAt", v).apply()
+
     // —— Cookie：服务端只发 HttpOnly cookie，OkHttp 交给我们存 ——
 
     fun cookies(host: String): String = sp.getString("ck:$host", "") ?: ""

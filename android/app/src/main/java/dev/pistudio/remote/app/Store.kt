@@ -218,6 +218,82 @@ class Store(val prefs: Prefs, val api: Api) {
         }
     }
 
+    // —— 诊断上报（「手机代理」第 1 层）——
+    // 为什么不让“我连调试桥去抓”完事：他报“点文件闪退”的时候人常常不在手机前面，
+    // 而无线调试随时会掉。系统本来就把退出原因与堆栈记在手机上（ApplicationExitInfo），
+    // 只差没人取；取一次 POST 回电脑，之后不需要调试桥也能看到。
+    // **root 只当可选增强**：Diagnostics 探得到就多带一份真·logcat，探不到照样能报。
+
+    /** root 探测结果（null = 还没探或还在探）。界面只读它，不自己跑去 `su`。 */
+    var rootProbe by mutableStateOf<org.json.JSONObject?>(null)
+    var diagBusy by mutableStateOf(false)
+
+    /** 上次成功上报的时刻（0 = 从没报过） */
+    var diagLastSentAt: Long
+        get() = prefs.lastReportAt
+        set(v) {
+            prefs.lastReportAt = v
+        }
+
+    private var autoReported = false
+
+    /**
+     * 探一次 root（进程调用，所以只在 IO 上跑）。
+     * `force` 是先清后探：先清再探不是写法好看——先调用后清会把这次调用直接吃掉（守卫看到旧结果不为空就返回了）。
+     */
+    fun probeRoot(force: Boolean = false) {
+        if (rootProbe != null && !force) return
+        rootProbe = null
+        scope.launch {
+            rootProbe = withContext(Dispatchers.IO) { Diagnostics.probeRoot() }
+        }
+    }
+
+    /** 把一份诊断发给电脑。`manual` = 用户按的按钮（要多说一句落到哪儿了）。 */
+    fun reportDiagnostics(manual: Boolean = false) {
+        if (diagBusy) return
+        scope.launch {
+            diagBusy = true
+            try {
+                val payload = withContext(Dispatchers.IO) { Diagnostics.build(prefs.appContext) }
+                val r = withContext(Dispatchers.IO) { api.post("/api/device-report", payload) }
+                val file = r.optString("file")
+                diagLastSentAt = System.currentTimeMillis()
+                // 记的是“这条我已经报过了”，不是“报成功了就没异常了”：下次再崩会是一条新的
+                Diagnostics.latestNotable(prefs.appContext)?.let { prefs.lastExitReportedAt = it.first }
+                if (manual) {
+                    toast(if (file.isNotEmpty()) "已存到电脑：device-diagnostics / $file" else "已发给电脑")
+                }
+            } catch (e: Exception) {
+                AppLog.w("诊断上报失败", e)
+                if (manual) {
+                    // 旧桌面端没有这个接口。它回的是 `{error:"Not found"}`，ApiError 会把这句原文当成 message 带回来
+                    // （友好化只在对方不给 error 字段时才走），直接给用户看就是一句看不懂的英文。
+                    toast(
+                        if (e is ApiError && e.code == 404) {
+                            "没发出去：电脑端还没有这个接口，请把电脑端更新到 0.1.30 以上"
+                        } else {
+                            e.message ?: e.javaClass.simpleName
+                        }
+                    )
+                }
+            } finally {
+                diagBusy = false
+            }
+        }
+    }
+
+    /** 回前台/启动时：有没报过的异常退出就自动报一次（**每个进程只自动一次**，不是每次回前台都发） */
+    private fun maybeReportExits() {
+        if (autoReported) return
+        autoReported = true
+        scope.launch {
+            val latest = withContext(Dispatchers.IO) { Diagnostics.latestNotable(prefs.appContext) } ?: return@launch
+            if (latest.first <= prefs.lastExitReportedAt) return@launch
+            reportDiagnostics(manual = false)
+        }
+    }
+
     // —— 生命周期 ——
 
     fun start() {
@@ -235,6 +311,8 @@ class Store(val prefs: Prefs, val api: Api) {
         connected = true
         toldForeground = true
         startWatchdog()
+        // 连上了再顺手看一眼：上次要是异常退出过，就把它补给电脑（只自动一次）
+        maybeReportExits()
         // 先把自己那条流关掉，再清池：`evictConnections()` 会把承载事件流的连接一起丢掉，
         // 于是旧秩序「evict 先跑」就会把还在跳的流杀成 `stream was reset: CANCEL`，
         // 事件循环把它当成「事件流断开」→ 界面刷一下「轮询模式」（2026-12-12 他报的「一会轮询一会已连接」就是这个）。
@@ -309,7 +387,7 @@ class Store(val prefs: Prefs, val api: Api) {
                     computeStalled()
                     if (prefs.paired && eventJob?.isActive != true) {
                         if (taskVisible()) {
-                            android.util.Log.w("pi-remote", "看门狗：任务可见却没有事件流，重新拉起连接")
+                            AppLog.w("看门狗：任务可见却没有事件流，重新拉起连接")
                             api.evictConnections()
                             startEventLoop()
                         } else if (toldForeground) {
@@ -319,7 +397,7 @@ class Store(val prefs: Prefs, val api: Api) {
                         }
                     }
                 } catch (e: Exception) {
-                    android.util.Log.w("pi-remote", "看门狗这一轮没看成", e)
+                    AppLog.w("看门狗这一轮没看成", e)
                 }
                 mainHandler.postDelayed(this, WATCHDOG_MS)
             }
@@ -339,7 +417,7 @@ class Store(val prefs: Prefs, val api: Api) {
         val now = System.currentTimeMillis()
         if (now - lastErrLogAt < ERR_LOG_GAP_MS) return
         lastErrLogAt = now
-        if (e != null) android.util.Log.w("pi-remote", what, e) else android.util.Log.w("pi-remote", what)
+        if (e != null) AppLog.w(what, e) else AppLog.w(what)
     }
 
     private var lastPairCode = ""
@@ -418,7 +496,7 @@ class Store(val prefs: Prefs, val api: Api) {
                     // 只给「真故障」留痕。两种不算：作业已经取消（我们不要了）、以及我们自己 `cancelStream()` 杀的。
                     // 以前这两种也写成「事件流断开，降级轮询」，今天两次排查都被它带偏。
                     if (isActive && !closingStream) {
-                        android.util.Log.w("pi-remote", "事件流断开，降级轮询", e)
+                        AppLog.w("事件流断开，降级轮询", e)
                     }
                     false
                 }

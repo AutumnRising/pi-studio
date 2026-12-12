@@ -3,6 +3,7 @@
 package dev.pistudio.remote.ui
 
 import android.content.Context
+import dev.pistudio.remote.app.AppLog
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -1512,7 +1513,7 @@ private fun encodeImage(context: Context, uri: Uri): Pair<String, Int>? {
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size, options)
         if (bitmap == null) {
-            android.util.Log.w("pi-remote", "解码不出图 $uri (${raw.size}B)")
+            AppLog.w("解码不出图 $uri (${raw.size}B)")
             return null
         }
         val out = java.io.ByteArrayOutputStream()
@@ -1521,7 +1522,7 @@ private fun encodeImage(context: Context, uri: Uri): Pair<String, Int>? {
         val data = out.toByteArray()
         android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP) to data.size
     } catch (e: Exception) {
-        android.util.Log.w("pi-remote", "图片读取失败 $uri", e)
+        AppLog.w("图片读取失败 $uri", e)
         null
     }
 }

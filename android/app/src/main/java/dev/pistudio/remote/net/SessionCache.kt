@@ -1,7 +1,7 @@
 package dev.pistudio.remote.net
 
 import android.content.Context
-import android.util.Log
+import dev.pistudio.remote.app.AppLog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -71,7 +71,7 @@ class SessionCache(private val context: Context) {
         }
         out
     } catch (e: Exception) {
-        Log.w(TAG, "本机记录读取失败，忽略", e)
+        AppLog.w("本机记录读取失败，忽略", e)
         emptyList()
     }
 
@@ -158,7 +158,7 @@ class SessionCache(private val context: Context) {
             if (f.length() > maxBytes) trimToBudget(f, sessionPath, merged)
             merged to older.size
         } catch (e: Exception) {
-            Log.w(TAG, "本机记录合并失败，按无记录处理", e)
+            AppLog.w("本机记录合并失败，按无记录处理", e)
             fresh to 0
         }
     }

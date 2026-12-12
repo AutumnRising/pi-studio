@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.pistudio.remote.app.AppLocals
+import dev.pistudio.remote.app.Diagnostics
 
 /** 「我的」页与它的子页。 */
 @Composable
@@ -54,6 +56,7 @@ fun MeScreen() {
         "usage" -> UsagePage()
         "settings" -> SettingsPage()
         "cache" -> CachePage()
+        "diag" -> DiagPage()
         else -> MeHome()
     }
 }
@@ -189,6 +192,15 @@ private fun MeHome() {
                     },
                     onClick = { store.mePage = "cache" }
                 )
+                RowDivider()
+                ListRow(
+                    title = "手机诊断",
+                    subtitle = "上次为什么退出了、能不能发给电脑看",
+                    leading = {
+                        Icon(Icons.Filled.BugReport, null, tint = Pi.Text3, modifier = Modifier.size(19.dp))
+                    },
+                    onClick = { store.mePage = "diag" }
+                )
             }
         }
 
@@ -238,6 +250,106 @@ private fun MeHome() {
 }
 
 /** 本机会话缓存：开关、占用、清空 */
+@Composable
+private fun DiagPage() {
+    val store = AppLocals.store
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val exits = remember(tick) { Diagnostics.recentExits(context, 6) }
+    LaunchedEffect(Unit) { store.probeRoot() }
+    Column(Modifier.fillMaxSize()) {
+        PiTopBar(title = "手机诊断", onBack = { store.mePage = "" })
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = Pi.PagePad),
+            verticalArrangement = Arrangement.spacedBy(Pi.Gap)
+        ) {
+            item { Spacer(Modifier.height(6.dp)) }
+            item {
+                Text(
+                    "手机上“上次为什么退出了”这类证据只存在手机里，不连调试桥就取不到。"
+                        + "下面的按钮会把退出原因、崩溃堆栈、最近日志发给电脑，存在电脑的 "
+                        + "%APPDATA%\\pi-studio\\device-diagnostics。出现闪退时不用复现，点一下就行。",
+                    style = Pi.Caption
+                )
+            }
+
+            item { SectionLabel("增强能力（可选）") }
+            item {
+                val r = store.rootProbe
+                Panel {
+                    ListRow(
+                        title = "root",
+                        subtitle = when (r?.optString("state")) {
+                            null -> "探测中…"
+                            "granted" -> "已授权：可以带上完整的系统日志"
+                            "refused" -> "未授权：只报应用自己的记录，不影响上报"
+                            "unavailable" -> "这台机器没给本应用开 root：只报应用自己的记录"
+                            "timeout" -> "探不到结果（授权弹窗没点？）：只报应用自己的记录"
+                            else -> "探不到：${r?.optString("error")?.ifEmpty { r.optString("note") } ?: ""}"
+                        },
+                        detail = if (r?.optString("state") == "granted") "已开" else "未开",
+                        onClick = { store.probeRoot(force = true) }
+                    )
+                }
+            }
+
+            item { SectionLabel("最近退出") }
+            item {
+                Panel {
+                    if (exits.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Text(
+                                if (android.os.Build.VERSION.SDK_INT < 30) {
+                                    "这台系统太旧（API < 30），系统不保留退出记录。"
+                                } else {
+                                    "没有取到退出记录（正常退出也不一定会记下来）。"
+                                },
+                                style = Pi.Caption
+                            )
+                        }
+                    }
+                    exits.forEachIndexed { i, e ->
+                        if (i > 0) RowDivider()
+                        val trace = e.optString("trace")
+                        val head = trace.lines().firstOrNull { it.isNotBlank() }.orEmpty().take(140)
+                        ListRow(
+                            title = e.optString("reasonLabel"),
+                            subtitle = e.optString("at") + " · " + e.optString("importance") +
+                                (if (head.isNotEmpty()) "\n$head" else ""),
+                            detail = if (e.optBoolean("notable")) "值得看" else ""
+                        )
+                    }
+                }
+            }
+
+            item { SectionLabel("发给电脑") }
+            item {
+                Panel {
+                    ListRow(
+                        title = if (store.diagBusy) "正在发…" else "把这份诊断发给电脑",
+                        subtitle = "含上面的退出原因、堆栈开头、最近日志与版本信息",
+                        onClick = { store.reportDiagnostics(manual = true) }
+                    )
+                    RowDivider()
+                    ListRow(
+                        title = "上次上报",
+                        subtitle = if (store.diagLastSentAt > 0L) {
+                            java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                                .format(java.util.Date(store.diagLastSentAt))
+                        } else {
+                            "从没报过（出现异常退出时会自动报一次）"
+                        },
+                        onClick = { tick++ }
+                    )
+                }
+            }
+            item { Spacer(Modifier.height(20.dp)) }
+        }
+    }
+}
+
 @Composable
 private fun CachePage() {
     val store = AppLocals.store
