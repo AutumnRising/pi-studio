@@ -595,11 +595,16 @@ class Store(val prefs: Prefs, val api: Api) {
                 val args = data.optJSONObject("args") ?: org.json.JSONObject()
                 if (id.isNotEmpty() && action.isNotEmpty()) {
                     scope.launch {
-                        val result = withContext(Dispatchers.IO) { DeviceCmd.run(prefs.appContext, action, args) }
-                        try {
-                            api.deviceResult(id, result)
-                        } catch (t: Throwable) {
-                            AppLog.w("设备指令的回执发不出去（$action）", t)
+                        // 整段都必须在 IO 上：上一版只把执行包了 IO，`api.deviceResult` 留在主线程，
+                        // 真机直接 `NetworkOnMainThreadException`（15:47：手机执行成功了、回执一个也没送达）。
+                        // 这条能被看见只因为当时多写了一行日志，否则只能猜“手机没回话”。
+                        withContext(Dispatchers.IO) {
+                            val result = DeviceCmd.run(prefs.appContext, action, args)
+                            try {
+                                api.deviceResult(id, result)
+                            } catch (t: Throwable) {
+                                AppLog.w("设备指令的回执发不出去（$action）", t)
+                            }
                         }
                     }
                 }

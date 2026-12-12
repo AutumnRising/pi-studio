@@ -161,7 +161,10 @@ object DeviceCmd {
             val id = attr("resource-id").substringAfterLast('/')
             val clickable = attr("clickable") == "true"
             val bounds = attr("bounds")
-            if (text.isEmpty() && desc.isEmpty() && id.isEmpty() && !clickable) continue
+            // **空的输入框也得留**：还没输字的 EditText 没 text、没 desc、常常也没 id，
+            // 上一版按“有文字才留”把它们全部过滤掉了，结果“想往输入框里输字”这件事根本定位不到目标（15:51 实测）。
+            val editable = attr("class").contains("EditText") || attr("class").contains("TextField")
+            if (text.isEmpty() && desc.isEmpty() && id.isEmpty() && !clickable && !editable) continue
             out.put(
                 JSONObject()
                     .put("t", text.take(120))
@@ -169,6 +172,9 @@ object DeviceCmd {
                     .put("i", id.take(80))
                     .put("c", clickable)
                     .put("b", bounds)
+                    .apply {
+                        if (editable) put("k", "edit")
+                    }
             )
         }
         return out.toString()

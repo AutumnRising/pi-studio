@@ -1218,7 +1218,7 @@ export class RemoteServer {
           permissions: this.granted()
         })}\n\n`
       )
-      const client: Client = { res, deviceId: device.id }
+      const client: Client = { res, deviceId: device.id, name: device.name }
       this.clients.add(client)
       req.on('close', () => this.clients.delete(client))
       return
