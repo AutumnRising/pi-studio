@@ -459,6 +459,10 @@ class Api(val prefs: Prefs) {
     suspend fun deviceResult(id: String, result: org.json.JSONObject) {
         val body = JSONObject().put("id", id).put("ok", result.optBoolean("ok"))
         if (result.has("output")) body.put("output", result.getString("output"))
+        // image 必须在这里拄到：2026-12-12 17:40 给 `shot` 加了图，只改了 `DeviceCmd`（它把 image 放进结果）
+        // 与电脑端（它读 image），**却没回到这条逐字段手抄的链上** → 手机把图做出来了、回执里就是没它，
+        // 工具只能报“没有图”。以后一律：**新增一个回执字段，必须同时改这条抄写字段的地方**（或者直接整份带）。
+        if (result.has("image")) body.put("image", result.getString("image"))
         if (result.has("error")) body.put("error", result.getString("error"))
         if (result.has("needsRoot")) body.put("needsRoot", true)
         post("/api/device-result", body)
