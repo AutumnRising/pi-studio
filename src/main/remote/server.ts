@@ -25,6 +25,7 @@ import type {
 import mobileHtml from './mobile.html?raw'
 import { imageMime } from './images'
 import { apkFile, readApkInfo } from './apkStore'
+import { saveDeviceReport } from './diagnostics'
 import type { TerminalState } from './terminal'
 
 const COOKIE = 'pi_remote'
@@ -857,6 +858,20 @@ export class RemoteServer {
         sendJson(res, 400, { error: error instanceof Error ? error.message : '操作失败' })
         return
       }
+    }
+
+    // ——— 手机主动上报的诊断（异常退出/ANR/最近日志）———
+    // 不进 MANAGE_ROUTES：它不碰桌面状态，只往自己的目录写一份文件；
+    // 但必须走鉴权（上面已 verify），否则任何拿到端口的人都能往里堆东西。
+    if (path === '/api/device-report' && req.method === 'POST') {
+      const body = await readBody(req)
+      const saved = await saveDeviceReport({ id: device.id, name: device.name }, body.report ?? body)
+      if ('error' in saved) {
+        sendJson(res, 400, { error: saved.error })
+      } else {
+        sendJson(res, 200, { ok: true, file: saved.file, bytes: saved.bytes })
+      }
+      return
     }
 
     // ——— 绑定磁盘文件夹：只列文件夹名，归管理权限，读也不放行 ———
