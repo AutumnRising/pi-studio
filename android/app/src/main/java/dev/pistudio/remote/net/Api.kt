@@ -455,6 +455,15 @@ class Api(val prefs: Prefs) {
         post("/api/ui", body)
     }
 
+    // 设备指令的回执（第 2 层）。与 /api/ui 分开：那是替桌面回答“扩展的提问”，这是替手机回答“我做完了什么”。
+    suspend fun deviceResult(id: String, result: org.json.JSONObject) {
+        val body = JSONObject().put("id", id).put("ok", result.optBoolean("ok"))
+        if (result.has("output")) body.put("output", result.getString("output"))
+        if (result.has("error")) body.put("error", result.getString("error"))
+        if (result.has("needsRoot")) body.put("needsRoot", true)
+        post("/api/device-result", body)
+    }
+
     // —— 管理面 ——
 
     suspend fun renameSession(file: String, name: String, paneId: String?) {

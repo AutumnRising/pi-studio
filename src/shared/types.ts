@@ -695,6 +695,67 @@ export interface RemoteUiResult {
   error?: string
 }
 
+/**
+ * 第 2 层「设备指令」：电脑下指令 → 手机执行 → **回执**。
+ * 动作名与 `~/.pi/agent/extensions/phone.ts` 里的工具动作**故意同名**：
+ * 那套名字就是协议本身，换传输（调试桥 ↔ 设备通道）时上层用法不变。
+ * 上面是「会改变他手机状态的动作」，所以每条都必有回执，不许发完就忘。
+ */
+export type DeviceCmdAction =
+  /** 机型 / 屏幕 / 前台应用：先确认“连的是哪台、屏幕上是什么” */
+  | 'info'
+  /** 活动窗口的控件树（文本 / 描述 / id / 可点 / 坐标） */
+  | 'ui'
+  /** 按坐标或按文案点（文案在手机上就地解析，省一次往返） */
+  | 'tap'
+  | 'long'
+  | 'key'
+  | 'swipe'
+  /** ASCII 走 `input text`；中文走剪贴板 + 粘贴（`input text` 不收非 ASCII） */
+  | 'type'
+  | 'launch'
+  /** logcat 尾巴（要 root；这就是第 1 层「自己上报」替代不了它的地方：它能看别的进程） */
+  | 'logs'
+  /** 一条 root shell。**只有本机控制器能发**（等于把这台手机的 root 交给电脑上的工具） */
+  | 'shell'
+
+export interface DeviceCmdArgs {
+  x?: number
+  y?: number
+  /** swipe 的终点（不填则按 dir 算一个默认长度的滑动） */
+  x2?: number
+  y2?: number
+  dir?: 'up' | 'down' | 'left' | 'right'
+  /** tap/long：要点的文案（在控件树里找）；type：要输入的文本 */
+  text?: string
+  key?: string
+  pkg?: string
+  cmd?: string
+  lines?: number
+}
+
+/** 电脑 → 手机（SSE 推下去） */
+export interface DeviceCmdPush {
+  id: string
+  action: DeviceCmdAction
+  args: DeviceCmdArgs
+}
+
+/** 手机 → 电脑（`POST /api/device-result`）。`needsRoot` 把“做不了是因为没授权”与“执行失败”分开 */
+export interface DeviceCmdResult {
+  id?: string
+  ok: boolean
+  output?: string
+  error?: string
+  needsRoot?: boolean
+}
+
+/** 本机控制器（`/api/local/*`）列的设备：只列**现在真的连着**的 */
+export interface LocalDeviceEntry {
+  id: string
+  name: string
+}
+
 /** 手机端只需要的最小消息结构，由主进程归一化 */
 export interface RemoteMessage {
   id: string

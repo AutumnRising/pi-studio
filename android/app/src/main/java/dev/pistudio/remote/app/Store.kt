@@ -587,6 +587,24 @@ class Store(val prefs: Prefs, val api: Api) {
                 }
             }
 
+            // 电脑下的一条设备指令（第 2 层）。**必带回执**，哪怕做不到也要回——
+            // 没回执电脑只能等满超时，那是最难查的一种失败（它看不出“手机根本没收到”还是“做完了但发丢了”）。
+            "device-cmd" -> {
+                val id = data.optString("id")
+                val action = data.optString("action")
+                val args = data.optJSONObject("args") ?: org.json.JSONObject()
+                if (id.isNotEmpty() && action.isNotEmpty()) {
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { DeviceCmd.run(prefs.appContext, action, args) }
+                        try {
+                            api.deviceResult(id, result)
+                        } catch (t: Throwable) {
+                            AppLog.w("设备指令的回执发不出去（$action）", t)
+                        }
+                    }
+                }
+            }
+
             "ui" -> {
                 val id = data.optString("paneId")
                 val request = data.optJSONObject("request")

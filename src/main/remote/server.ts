@@ -1,5 +1,6 @@
 import { createReadStream } from 'node:fs'
-import { stat, readFile } from 'node:fs/promises'
+import { stat, readFile, writeFile, mkdir, rm } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { app } from 'electron'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -20,6 +21,11 @@ import type {
   RemoteDirListing,
   RemoteProjectInfo,
   RemoteUiResult,
+  DeviceCmdAction,
+  DeviceCmdArgs,
+  DeviceCmdPush,
+  DeviceCmdResult,
+  LocalDeviceEntry,
   PiRecord
 } from '@shared/types'
 import mobileHtml from './mobile.html?raw'
@@ -56,8 +62,26 @@ const MANAGE_ROUTES = new Set([
   '/api/project/create'
 ])
 
-/** pi RPC 的图片块：{ type:'image', data: base64, mimeType } */
-export interface RemoteImageInput {
+/** 设备指令的白名单。加动作要同时改手机端的执行器，否则这里放进去了也只是换个错误文案。 */
+const DEVICE_CMDS = new Set<DeviceCmdAction>(['info', 'ui', 'tap', 'long', 'key', 'swipe', 'type', 'launch', 'logs', 'shell'])
+
+/**
+ * 本机控制器的令牌文件（`userData/remote/local-bridge.json`）。
+ * 为什么不给电脑上的工具用设备 token：那是手机的身份证，工具不该持有它；
+ * 而“同机的另一个进程”需要一个单独的信任口径：**回环地址 + 能读到这个 0600 文件**。
+ * 少了第二件，任何能连到这个端口的人都能替他点手机。
+ */
+const LOCAL_BRIDGE_FILE = 'local-bridge.json'
+
+function localBridgePath(): string {
+  return join(app.getPath('userData'), 'remote', LOCAL_BRIDGE_FILE)
+}
+
+function isLoopback(ip: string): boolean {
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1' || ip === 'localhost'
+}
+
+/** pi RPC 的图片块：{ type:'image', data: base64, mimeType } */export interface RemoteImageInput {
   type: 'image'
   data: string
   mimeType: string
@@ -169,6 +193,8 @@ export interface RemoteBackend {
 interface Client {
   res: ServerResponse
   deviceId: string
+  /** 只给本机控制器列设备时用人话名字用；不参与鉴权 */
+  name?: string
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {
@@ -330,6 +356,9 @@ export class RemoteServer {
   private imageHits = new Map<string, { count: number; resetAt: number }>()
   /** 管理面写操作（改名/删会话/换模型/开关能力/改设置）按设备限流 */
   private manageHits = new Map<string, { count: number; resetAt: number }>()
+  /** 正在等的设备指令回执。超时与设备断开都要清（否则手机迟到的回执会把下一条解掉） */
+  private pendingCmd = new Map<string, { resolve: (r: DeviceCmdResult) => void; timer: NodeJS.Timeout; deviceId: string }>()
+  private localToken = randomUUID()
   /** 文件面：翻目录会连续触发，给得比管理面宽一些，但仍要防脚本狂刷 */
   private fileHits = new Map<string, { count: number; resetAt: number }>()
   /** 终端面：手机端 800ms 轮询一次，按分钟给额度 */
@@ -365,6 +394,14 @@ export class RemoteServer {
       })
     })
     this.server = server
+    // 带上端口写一枚本地可读的令牌：电脑上的工具/脚本靠它驱动手机（只认回环来源）。
+    // 写失败不影响手机接入本身，所以不外报：最多就是本机控制用不了。
+    await mkdir(join(app.getPath('userData'), 'remote'), { recursive: true }).catch(() => {})
+    await writeFile(
+      localBridgePath(),
+      JSON.stringify({ port: this.port, token: this.localToken, pid: process.pid, at: new Date().toISOString() }, null, 2),
+      { mode: 0o600, encoding: 'utf8' }
+    ).catch(() => {})
     this.heartbeat = setInterval(() => {
       for (const client of [...this.clients]) {
         try {
@@ -390,10 +427,18 @@ export class RemoteServer {
       }
     }
     this.clients.clear()
+    for (const [id, pending] of [...this.pendingCmd]) {
+      clearTimeout(pending.timer)
+      this.pendingCmd.delete(id)
+      pending.resolve({ id, ok: false, error: '服务已关闭，这条指令没有执行（或结果没回来）' })
+    }
     const server = this.server
     this.server = null
     if (!server) return
     await new Promise<void>((resolve) => server.close(() => resolve()))
+    // 端口会被下一个进程复用，留下的旧令牌只会让本机控制器连到一个错的口。只删自己写的那份。
+    const mine = await readFile(localBridgePath(), 'utf8').catch(() => '')
+    if (mine.includes(this.localToken)) await rm(localBridgePath(), { force: true }).catch(() => {})
   }
 
   closeDevice(deviceId: string): void {
@@ -406,6 +451,86 @@ export class RemoteServer {
         // ignore
       }
     }
+    // 正等的指令一次作废：不能等满超时再报“手机没回话”，那会把人引向错的地方（它已经确定不在了）
+    for (const [id, pending] of [...this.pendingCmd]) {
+      if (pending.deviceId !== deviceId) continue
+      clearTimeout(pending.timer)
+      this.pendingCmd.delete(id)
+      pending.resolve({ id, ok: false, error: '手机断开了，这条指令没有执行（或结果没回来）' })
+    }
+  }
+
+  /** 本机控制器的两个入口。不靠设备 token，靠「回环 + 本地令牌文件」 */
+  private async handleLocal(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    if (!isLoopback(req.socket.remoteAddress ?? '')) {
+      sendJson(res, 403, { error: '这个入口只接受本机（回环地址）的请求' })
+      return
+    }
+    if (!this.localToken || this.tokenOf(req) !== this.localToken) {
+      sendJson(res, 401, { error: `本机令牌不对（读 ${localBridgePath()} 里的 token）` })
+      return
+    }
+    if (path === '/api/local/devices') {
+      sendJson(res, 200, { devices: this.onlineDevices() })
+      return
+    }
+    const body = await readBody(req).catch(() => ({}) as Record<string, unknown>)
+    const action = String(body.action ?? '') as DeviceCmdAction
+    if (!DEVICE_CMDS.has(action)) {
+      sendJson(res, 400, { error: `不支持的动作：${action || '（空）'}。能用：${[...DEVICE_CMDS].join(' / ')}` })
+      return
+    }
+    if (this.limited(this.manageHits, 'local', 30, 60_000)) {
+      sendJson(res, 429, { error: '指令太密了，等一下再发' })
+      return
+    }
+    const timeoutMs = Math.min(Math.max(Number(body.timeoutMs) || 15_000, 2_000), 60_000)
+    const args = (body.args && typeof body.args === 'object' ? body.args : {}) as DeviceCmdArgs
+    const result = await this.sendDeviceCmd(String(body.deviceId ?? ''), action, args, timeoutMs)
+    // 失败也回 200：这是“做成了但没有结果”，不是 HTTP 层面的错；工具那边看 ok 字段
+    sendJson(res, 200, result)
+  }
+
+  /** 现在真的连着哪些设备（本机控制器用得上：它不知道也不该知道配对列表） */
+  private onlineDevices(): LocalDeviceEntry[] {
+    const seen = new Map<string, string>()
+    for (const client of this.clients) {
+      if (client.deviceId) seen.set(client.deviceId, client.name ?? '')
+    }
+    return [...seen].map(([id, name]) => ({ id, name }))
+  }
+
+  /** 没指定设备时只在“就一台”时才代选；两台以上要明说，不能默默挑一台替他点 */
+  private pickDevice(deviceId: string): string {
+    const online = this.onlineDevices()
+    if (deviceId) return online.some((d) => d.id === deviceId) ? deviceId : ''
+    return online.length === 1 ? online[0].id : ''
+  }
+
+  /**
+   * 往一条指令下一条设备指令并等回执。没有连着的设备就**当场失败**（不排队、不假装成功）：
+   * 「手机没连上」与「手机执行失败」是两件事，混起来会让人去查错的地方。
+   */
+  sendDeviceCmd(deviceId: string, action: DeviceCmdAction, args: DeviceCmdArgs, timeoutMs: number): Promise<DeviceCmdResult> {
+    const target = this.pickDevice(deviceId)
+    if (!target) {
+      const online = this.onlineDevices()
+      const why = online.length
+        ? deviceId
+          ? '这台设备现在没连着（在线：' + online.map((d) => d.name || d.id).join('、') + '）'
+          : `连着 ${online.length} 台，要指定 deviceId`
+        : '现在没有手机连着（开着 App 并完成配对才会有）'
+      return Promise.resolve({ ok: false, error: why })
+    }
+    const id = `dc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingCmd.delete(id)
+        resolve({ id, ok: false, error: `手机在 ${Math.round(timeoutMs / 1000)} 秒内没回话（可重试；需要屏幕亮着的动作在息屏时本来就不生效）` })
+      }, timeoutMs)
+      this.pendingCmd.set(id, { resolve, timer, deviceId: target })
+      this.broadcast('device-cmd', { id, action, args } satisfies DeviceCmdPush, target)
+    })
   }
 
   broadcast(event: string, data: unknown, deviceId?: string): void {
@@ -587,6 +712,14 @@ export class RemoteServer {
         .join('; ')
       res.setHeader('set-cookie', cookie)
       sendJson(res, 200, { device: result.device })
+      return
+    }
+
+    // ——— 本机控制器（电脑上的 pi 工具/脚本驱动手机）———
+    // 放在设备鉴权**之前**：它不是设备，不带设备 token。单独一个入口，不挤进普通路由，
+    // 否则很容易不小心把“本机的另一个进程”当成一个有管理权限的手机。
+    if (path === '/api/local/devices' || path === '/api/local/device-cmd') {
+      await this.handleLocal(req, res, path)
       return
     }
 
@@ -858,6 +991,28 @@ export class RemoteServer {
         sendJson(res, 400, { error: error instanceof Error ? error.message : '操作失败' })
         return
       }
+    }
+
+    // 设备指令的回执。只认「这台设备发出的、而且我正在等这个 id」：
+    // 不然一台能替另一台回答，或者一个迟到的旧回执把新的等待解掉。
+    if (path === '/api/device-result' && req.method === 'POST') {
+      const body = await readBody(req)
+      const id = String(body.id ?? '')
+      const pending = this.pendingCmd.get(id)
+      if (!pending || pending.deviceId !== device.id) {
+        // 还是回 200：超时之后才送达的回执不是手机的错，让它报错只会污染手机端日志
+        sendJson(res, 200, { ok: true, ignored: true })
+        return
+      }
+      clearTimeout(pending.timer)
+      this.pendingCmd.delete(id)
+      const result: DeviceCmdResult = { id, ok: body.ok === true }
+      if (typeof body.output === 'string') result.output = body.output.slice(0, 60_000)
+      if (typeof body.error === 'string') result.error = body.error.slice(0, 2_000)
+      if (body.needsRoot === true) result.needsRoot = true
+      pending.resolve(result)
+      sendJson(res, 200, { ok: true })
+      return
     }
 
     // ——— 手机主动上报的诊断（异常退出/ANR/最近日志）———

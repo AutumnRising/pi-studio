@@ -48,6 +48,12 @@ object AppLog {
         add("W $msg" + (t?.let { " ← ${it.javaClass.simpleName}: ${it.message}" } ?: ""))
     }
 
+    /** 只留痕、不算警告的事（设备指令审计）：文件里一定要有，logcat 也带一份（root logcat 能看到） */
+    fun note(msg: String) {
+        Log.i(TAG, msg)
+        add(msg)
+    }
+
     /** 只写进文件、不刷 logcat 用（启动边界那种） */
     private fun boot(msg: String, f: File) {
         add(msg, f)

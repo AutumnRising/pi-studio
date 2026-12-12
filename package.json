@@ -1,6 +1,6 @@
 {
   "name": "pi-studio",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "description": "A desktop workbench GUI for the pi coding agent",
   "main": "./out/main/index.js",
   "author": "Pi Studio contributors",
