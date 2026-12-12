@@ -78,9 +78,19 @@ class ControlService : Service() {
         super.onDestroy()
     }
 
+    private var watchdogTicks = 0
+
     private val ticker = object : Runnable {
         override fun run() {
             render()
+            // 看门狗：这条循环是**服务自己的**，不依赖那两个 job 活着，所以它能看见“两个 job 都没了”这件事。
+            // 反过来不行：让那两个 job 自己监督自己，就是「用故障的一方去看故障」
+            // （3.0.60 的 90s 静默重建挂在 ticker 里，ticker 自己死了它就什么也看不见）。
+            // 只在服务活着（= 他明确要求这台在被远程操控）的时候跑，不去抢省电默认的错。
+            if (++watchdogTicks >= 15) {
+                watchdogTicks = 0
+                runCatching { AppLocals.store.ensureLoops() }   // 主线程（这个 Runnable 就在主 Handler 上）
+            }
             ui.postDelayed(this, 1000L)
         }
     }

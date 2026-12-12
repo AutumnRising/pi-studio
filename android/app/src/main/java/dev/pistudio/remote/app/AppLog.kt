@@ -30,6 +30,8 @@ object AppLog {
 
     private val lines = ArrayDeque<String>()
     private var file: File? = null
+    /** 第二落点：外部应用专属目录，adb 不 root 就能读（为什么要有两份见 `init`） */
+    private var extFile: File? = null
     // SimpleDateFormat 不是线程安全的，但这里所有写入都在 `synchronized(this)` 里 / 调用方自己串行，够用
     private val timeFormat = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
 
@@ -42,6 +44,15 @@ object AppLog {
             val target = File(dir, "pi-remote.log")
             trim(target)
             file = target
+            // 第二落点：`getExternalFilesDir()` → `/sdcard/Android/data/<包名>/files/logs/`，**adb 不 root 就能读**。
+            // 上面那份在 `filesDir`：要 root，而正式版连 `run-as` 都不给（`package not debuggable`）。
+            // 于是「手机连不上桌面」这种故障，我恰好读不到它的日志——2026-12-12 21:45 就是这个现场：
+            // 唯一能读到日志的那条通道（设备通道 / root），正是坏了的那一条。这份是留给 adb 的，不参与任何界面判据。
+            extFile = context.getExternalFilesDir(null)?.let { d ->
+                val xd = File(d, "logs")
+                if (!xd.exists()) xd.mkdirs()
+                File(xd, "pi-remote.log").also { trim(it) }
+            }
             target
         }
         boot("— 启动 ${versionName.ifEmpty { "?" }} —", f)
@@ -73,10 +84,11 @@ object AppLog {
             lines.addLast(text)
             while (lines.size > MAX_MEM) lines.removeFirst()
         }
-        if (target != null) {
+        // 两个落点各写一次、各自 try：一份写失败不能连累另一份（外部目录在极少数机器上会被拒）
+        for (f in listOfNotNull(target, synchronized(this) { extFile })) {
             // 日志行都是「出事了才写」，量很小；直接追加，不值得为它起一条队列
             runCatching {
-                FileOutputStream(target, true).use { it.write((text + "\n").toByteArray()) }
+                FileOutputStream(f, true).use { it.write((text + "\n").toByteArray()) }
             }
         }
     }

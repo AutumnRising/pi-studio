@@ -420,6 +420,25 @@ class Store(val prefs: Prefs, val api: Api) {
     }
 
     /**
+     * 两个循环还在不在。**这就是“这台现在收不收得到推送”的唯一真凭据**。
+     * 不另记一个「心跳时刻」：job 的 `isActive` 就是心跳本身，再存一个时间戳只会多一个会过期的状态。
+     * 为什么需要它：`connected` 是个布尔，`stop()` 把两个 job 取消了却不会改它（也不会改 `lastSyncAt`），
+     * 于是状态行会一路落到「已同步」（2026-12-12 21:5x 实测：到 56454 的 socket 是 0 条，界面却写「已同步」，
+     * 而他点一下那颗按钮才有连接）——同“状态行不许停在「已连接」”那一类，只是换了形状。
+     */
+    val loopsAlive: Boolean get() = eventJob?.isActive == true || tickerJob?.isActive == true
+
+    /**
+     * 看门狗用：循环不在了就重新拉起。**必须在主线程调**（那两个 job 挂在主作用域上）。
+     * 不拉 `retrySync()`：它要丢连接池、补拉会话（网络）；这里只是把循环接上，不碰网络。
+     */
+    fun ensureLoops() {
+        if (loopsAlive) return
+        AppLog.w("watchdog：两个循环都不在了 → 重新拉起（不是重建连接，网络没在这里）")
+        startEventLoop()
+    }
+
+    /**
      * 远程浮窗在不在。由 `ControlService` 自己写（onCreate 置 true / onDestroy 置 false），
      * 它是“这台正在被远程操控”的唯一凭据——`stop()` 读它，界面也只读它（不要再去数服务）。
      * 不存到 Prefs：重启后不自动带回来，不要替他留一个看不见的开关。
@@ -890,6 +909,10 @@ class Store(val prefs: Prefs, val api: Api) {
      * 否则「我的」页自己再算一套就会出现顶栏说「已同步」、下面说「轮询模式」那种两张嘴（本次就是这个）。
      */
     fun syncSeverity(): Int = when {
+        // **循环没了 = 现在什么都收不到**，可 `connected` 还是 true、`lastSyncAt` 也是新的 → 下面全部不命中，
+        // 会一路落到 `else -> 0` 显示「已同步」。只在**本该能被驱动**的时候算红：浮窗开着（他要求这台在被远程操控）
+        // 或 App 在前台。后台关掉界面、浮窗也没开那种是设计内的省电（他也看不见），不报。
+        !loopsAlive && (toldForeground || controlOn) -> 2
         // 这里读 `isDown()` 而不是 `offline`：一次 1-2 秒的抖动不该红成“要你点一下”（16:25）
         isDown() || showStalled() -> 2
         // `syncing` 保留：正在主动同步时说「同步中…」比说「已同步」准确（原顶栏就是这三条）
