@@ -600,11 +600,22 @@ class Store(val prefs: Prefs, val api: Api) {
                         // 这条能被看见只因为当时多写了一行日志，否则只能猜“手机没回话”。
                         withContext(Dispatchers.IO) {
                             val result = DeviceCmd.run(prefs.appContext, action, args)
-                            try {
-                                api.deviceResult(id, result)
-                            } catch (t: Throwable) {
-                                AppLog.w("设备指令的回执发不出去（$action）", t)
+                            // 回执发不出去 = 电脑只能等满超时，而**动作的结果就永远丢了**。
+                            // 16:12 真发生过一次：手机把 `ui` 做完了（2.3 秒），一个 frp 域名解析失败就把结果吞了。
+                            // 动作已经做了，不能因为“刚好网络抖一下”丢弃它，所以重试三次再放弃。
+                            var sent = false
+                            var lastError: Throwable? = null
+                            for (attempt in 0 until 3) {
+                                try {
+                                    api.deviceResult(id, result)
+                                    sent = true
+                                    break
+                                } catch (t: Throwable) {
+                                    lastError = t
+                                    if (attempt < 2) delay(1000L * (attempt + 1))
+                                }
                             }
+                            if (!sent) AppLog.w("设备指令的回执三次都没发出去（$action）", lastError)
                         }
                     }
                 }

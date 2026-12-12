@@ -315,7 +315,8 @@ object DeviceCmd {
         val cmd = if (pkg.contains('/')) "am start -n $pkg" else "monkey -p $pkg -c android.intent.category.LAUNCHER 1"
         val r = sh(cmd, 15_000)
         val ok = r.code == 0 && !r.out.contains("Error:") && !r.out.contains("No activities")
-        return if (ok) reply(true, r.out.take(400), null, false)
+        // 不要把 monkey 的调试输出当回执（16:12 实测：“bash arg: -p / args: [...]” 把一行回执刷成了十几行）
+        return if (ok) reply(true, "已拉起 $pkg", null, false)
         else reply(false, r.out.take(600), "拉不起来：${pkg}", false)
     }
 
