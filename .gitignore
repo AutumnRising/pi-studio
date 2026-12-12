@@ -4,6 +4,7 @@ dist/
 dist-local*/
 release/
 _shots/
+tmp/
 _research/
 .shots/
 
