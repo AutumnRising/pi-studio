@@ -116,6 +116,14 @@ class Store(val prefs: Prefs, val api: Api) {
          * 2026-12-11 用户报「一直是轮询模式」查到底就是这里（前台 60 秒：服务端 0 连接、App 0 日志、没崩）。
          */
         const val STALLED_MS = 60_000L
+        /**
+         * “有一次请求失败”到“红条说连不上电脑”之间的宽限。2026-12-12 16:25 他实测：
+         * 隧道抖一下 1-2 秒就自己恢复（SSE 重连是固定 2 秒），旧写法一次失败就红、还写着「点按重试」，
+         * 把人往错的地方引（一次正常的降级被说成一个要他动手的故障）。
+         * 只往「少报假的错」方向改，不动 3.0.27 那条铁：宽限期内显示的是「同步中…」（待定），**绝不是「已同步」**；
+         * 真的停摆（根本没有任何请求、也没有异常）仍由 `showStalled()` 判红，不看这个宽限。
+         */
+        const val OFFLINE_GRACE_MS = 3_000L
         /** 看门狗间隔：要比 STALLED_MS 短，掉线后用户还没动手就该先被拉回来 */
         const val WATCHDOG_MS = 15_000L
         /** 真没网时轮询每 5 秒都失败一条，日志不能跟着每分钟刷 12 条 */
@@ -127,6 +135,39 @@ class Store(val prefs: Prefs, val api: Api) {
     var connecting by mutableStateOf(false)
     var connectError by mutableStateOf("")
     var offline by mutableStateOf(false)
+        private set
+    /** 界面真正读这个（而不是现算时间）。16:34 第一版就是现算的，两次真断都没变红——两个错同一个根： */
+    private var downFlag by mutableStateOf(false)
+
+    /**
+     * 宽限到期时跑一次。**定时器从第一次失败起算**，而不是“拿当前时间减最后一次失败时间”——
+     * 后者会被后面的失败把时刻一直往后推（真断时每 5 秒就失败一次），永远“没超过宽限”。
+     * 而“时间”本身也不是可观察状态，光把它读出来界面不会重算：必须写一个状态位叫回它。
+     */
+    private val downWatcher = Runnable {
+        if (!offline) return@Runnable
+        downFlag = true
+        AppLog.w("状态行 → 连不上电脑（失败持续超过 ${OFFLINE_GRACE_MS}ms）")
+    }
+
+    /** 请求失败：只记事实。只有**持续**过宽限才算“断了”（见 `downWatcher`） */
+    private fun markOffline() {
+        val first = !offline
+        offline = true
+        if (first) mainHandler.postDelayed(downWatcher, OFFLINE_GRACE_MS)
+    }
+
+    private fun clearOffline() {
+        offline = false
+        downFlag = false
+        mainHandler.removeCallbacks(downWatcher)
+    }
+
+    /**
+     * “真的连不上”= 失败状态**持续**过了宽限。一次 1-2 秒的抖动不算（16:25 他报的就是这个）；
+     * 界面要显示“断了”就读这个，别直接读 `offline`（那个的语义只是“上一次请求失败了”）。
+     */
+    fun isDown(): Boolean = downFlag
     var streamingBySse by mutableStateOf(false)
     /** 「同步中 / 已同步 / 连接中断」：断流期间落下的消息不会重放，
      *  没有状态标识的话用户只能靠「消息时间对不对」自己猜有没有新东西 */
@@ -545,7 +586,7 @@ class Store(val prefs: Prefs, val api: Api) {
         lastEventAt = System.currentTimeMillis()
         streamingBySse = true
         lastSyncAt = System.currentTimeMillis()
-        offline = false
+        clearOffline()
         when (event) {
             "hello" -> {
                 permissions = dev.pistudio.remote.net.Permissions.from(data.optJSONObject("permissions"))
@@ -668,13 +709,13 @@ class Store(val prefs: Prefs, val api: Api) {
             val fresh = try {
                 withContext(Dispatchers.IO) { api.state() }
             } catch (e: Exception) {
-                offline = true
+                markOffline()
                 return@launch
             }
             panes = fresh.panes.sortedByDescending { it.updatedAt }
             permissions = fresh.permissions
             prefs.deviceLabel = fresh.device.name
-            offline = false
+            clearOffline()
             connected = true
             lastSyncAt = System.currentTimeMillis()
             val paneId = chatPaneId ?: return@launch
@@ -693,7 +734,7 @@ class Store(val prefs: Prefs, val api: Api) {
             } catch (e: Exception) {
                 // 轮询失败不弹提示：断网时每 5 秒都会进来这里。**但不弹提示 ≠ 不留日志**
                 logOncePerMinute("轮询失败（不弹提示，每分钟最多记一条）", e)
-                offline = true
+                markOffline()
             }
         }
     }
@@ -708,11 +749,11 @@ class Store(val prefs: Prefs, val api: Api) {
                 panes = state.panes.sortedByDescending { it.updatedAt }
                 permissions = state.permissions
                 prefs.deviceLabel = state.device.name
-                offline = false
+                clearOffline()
                 connected = true
                 lastSyncAt = System.currentTimeMillis()
             } catch (e: Exception) {
-                offline = true
+                markOffline()
                 if (!silent) surface(e)
             } finally {
                 syncing = false
@@ -736,12 +777,12 @@ class Store(val prefs: Prefs, val api: Api) {
                 state.loadedOnce = true
                 val pane = panes.firstOrNull { it.id == paneId }
                 state.seenUpdatedAt = maxOf(pane?.updatedAt ?: 0L, msgs.lastOrNull()?.timestamp ?: 0L)
-                offline = false
+                clearOffline()
                 lastSyncAt = System.currentTimeMillis()
             } catch (e: Exception) {
                 // 不弹提示：回前台时可能真的还没网，轮询会继续试。同样要留痕
                 logOncePerMinute("回前台补拉失败（轮询会继续试）", e)
-                offline = true
+                markOffline()
             }
         }
     }
@@ -762,9 +803,11 @@ class Store(val prefs: Prefs, val api: Api) {
      * 否则「我的」页自己再算一套就会出现顶栏说「已同步」、下面说「轮询模式」那种两张嘴（本次就是这个）。
      */
     fun syncSeverity(): Int = when {
-        offline || showStalled() -> 2
+        // 这里读 `isDown()` 而不是 `offline`：一次 1-2 秒的抖动不该红成“要你点一下”（16:25）
+        isDown() || showStalled() -> 2
         // `syncing` 保留：正在主动同步时说「同步中…」比说「已同步」准确（原顶栏就是这三条）
-        syncing || lastSyncAt == 0L || System.currentTimeMillis() - lastSyncAt > 20_000 -> 1
+        // `offline` 落在这一档：宽限期内的说法是“还不确定”，既不是“已同步”也不是“断了”
+        syncing || offline || lastSyncAt == 0L || System.currentTimeMillis() - lastSyncAt > 20_000 -> 1
         else -> 0
     }
 
@@ -781,7 +824,7 @@ class Store(val prefs: Prefs, val api: Api) {
         scope.launch {
             try {
                 library = withContext(Dispatchers.IO) { api.library() }
-                offline = false
+                clearOffline()
             } catch (e: Exception) {
                 surface(e)
             } finally {
@@ -950,18 +993,24 @@ class Store(val prefs: Prefs, val api: Api) {
         if (state.sending) return
         if (text.isBlank() && images.isEmpty()) return
         state.sending = true
+        val imageUris = images.map { "data:${it.second};base64,${it.first}" }
+        val stamp = System.currentTimeMillis()
         val optimistic = Msg(
             id = "local-" + System.nanoTime(),
             role = "user",
             text = text,
             thinking = "",
             tools = emptyList(),
-            images = images.map { "data:${it.second};base64,${it.first}" },
-            timestamp = System.currentTimeMillis(),
+            images = imageUris,
+            timestamp = stamp,
             input = 0,
             output = 0,
             cost = 0.0,
-            noteKind = ""
+            noteKind = "",
+            // 必须算指纹！这里以前没写 → key 用默认值空串 → 列表 key 变成 `"m:"`，
+            // 生成中连发两条（排队那条路）就有两个 `"m:"` → LazyColumn 直接崩，16:45 他看到的闪退就是它。
+            // 用与别处同一个 `Msg.keyOf`，不开特例：一条消息的身份只有一套算法。
+            key = Msg.keyOf("user", stamp, text, "", emptyList(), imageUris)
         )
         val before = state.messages
         state.pending = state.pending + optimistic

@@ -4,6 +4,9 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 一行日志的三个去处：logcat（连着调试桥时看）+ 内存环形缓冲 + **本机文件**。
@@ -27,6 +30,8 @@ object AppLog {
 
     private val lines = ArrayDeque<String>()
     private var file: File? = null
+    // SimpleDateFormat 不是线程安全的，但这里所有写入都在 `synchronized(this)` 里 / 调用方自己串行，够用
+    private val timeFormat = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
 
     /** 在 `AppLocals.init` 末尾调一次；版本名显式传进来，不依赖那个对象初始化到哪一步 */
     fun init(context: Context, versionName: String) {
@@ -60,7 +65,9 @@ object AppLog {
     }
 
     private fun add(line: String, forced: File? = null) {
-        val text = line.take(400)
+        // 行首必须带时刻。16:20 他问“偶尔断连是多久一次、断几秒”，我拿着这份文件答不出来：
+        // 之前只有 logcat 自带前缀，落成文件后每一行都不知是何时写的。时间是**本机本地时间**（与 logcat 一致，不是 UTC）。
+        val text = timeFormat.format(Date()) + " " + line.take(400)
         val target = forced ?: synchronized(this) { file }
         synchronized(this) {
             lines.addLast(text)

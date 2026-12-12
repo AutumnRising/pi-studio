@@ -65,7 +65,7 @@ fun ChatsScreen(onPick: () -> Unit = {}) {
     Column(Modifier.fillMaxSize()) {
         PiTopBar(
             title = "对话",
-            subtitle = if (store.offline) "连不上电脑，显示的是上次的内容" else AppLocals.prefs.deviceLabel,
+            subtitle = if (store.isDown()) "连不上电脑，显示的是上次的内容" else AppLocals.prefs.deviceLabel,
             actions = {
                 RefreshButton {
                     store.refreshState()
@@ -224,7 +224,7 @@ fun ChatsHome(onOpenDrawer: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         PiTopBar(
             title = "对话",
-            subtitle = if (store.offline) "连不上电脑，显示的是上次的内容" else AppLocals.prefs.deviceLabel,
+            subtitle = if (store.isDown()) "连不上电脑，显示的是上次的内容" else AppLocals.prefs.deviceLabel,
             actions = {
                 RefreshButton {
                     store.refreshState()

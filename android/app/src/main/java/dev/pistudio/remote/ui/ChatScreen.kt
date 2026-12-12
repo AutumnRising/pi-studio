@@ -254,7 +254,7 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
             }
         }
 
-        if (store.offline) {
+        if (store.isDown()) {
             // 断线必须说清楚并可一键重试：以前只能对着旧消息猜「到底有没有新的」
             Row(
                 Modifier
@@ -274,7 +274,7 @@ fun ChatScreen(paneId: String, onOpenDrawer: () -> Unit) {
         // 这样进会话天然停在最新一条，流式输出也不会把阅读位置顶走。
         // 列表项要先在外面算好：LazyColumn 的内容 lambda 不是 @Composable 上下文，remember 不能写在里面
         val rows = remember(chat.messages, chat.live, chat.cachedCount) {
-            buildChatItems(chat.messages, chat.live, chat.cachedCount)
+            uniqueKeys(buildChatItems(chat.messages, chat.live, chat.cachedCount))
         }
         LazyColumn(
             state = listState,
@@ -693,30 +693,38 @@ private fun ToolChips(tools: List<dev.pistudio.remote.net.ToolRef>) {
 
 /** 列表里的一行：一条消息 / 一轮（多条中间步骤合并）/ 生成中的头部 / 正在流的正文 */
 private sealed class ChatItem {
-    abstract val key: String
+    abstract val keyBase: String
+
+    /**
+     * 只在“同一个 key 出现了第二次”时才加后缀（见 [uniqueKeys]），正常情况是空的。
+     * LazyColumn 拿到重复 key 是**直接崩整个会话**，不能赌上游永远不算错（16:45 就崩过一次）。
+     */
+    var keySuffix: String = ""
+
+    val key: String get() = keyBase + keySuffix
 
     class Single(val msg: Msg) : ChatItem() {
         // key 用稳定指纹不是 msg.id：服务端 id 是位置编号，一压缩就全体变号，
         // key 一变 LazyColumn 就整列重建、列表会跳回底部
-        override val key get() = "m:" + msg.key
+        override val keyBase get() = "m:" + msg.key
     }
 
     class Turn(val steps: List<Msg>, val live: dev.pistudio.remote.net.LiveState?) : ChatItem() {
         // key 用第一条步骤的指纹：本轮还在长（步骤在涨）时 key 不能变，否则整项重建、列表会跳
-        override val key get() = "t:" + steps.first().key
+        override val keyBase get() = "t:" + steps.first().key
     }
 
     /** 本机缓存与电脑上当活列表的分界线 */
     class CachedNote(val count: Int) : ChatItem() {
-        override val key get() = "cached-note"
+        override val keyBase get() = "cached-note"
     }
 
     class Live(val live: dev.pistudio.remote.net.LiveState) : ChatItem() {
-        override val key get() = "live"
+        override val keyBase get() = "live"
     }
 
     class Stream(val text: String) : ChatItem() {
-        override val key get() = "stream"
+        override val keyBase get() = "stream"
     }
 }
 
@@ -819,6 +827,22 @@ private fun CachedNote(count: Int) {
     ) {
         Text("以上 $count 条来自本机缓存（电脑上已压缩）", style = Pi.Caption, color = Pi.Text3)
     }
+}
+
+/**
+ * 保证列表 key 唯一。这里不判“谁算错了”，只给后到的加后缀——
+ * 一个 key 不该把整个会话弄没了（16:45：乐观气泡没算 key，两条排队的用户消息都是 `"m:"` → 整列崩）。
+ * 真重复的两行本来就该是两个不同的项，重建它们是正确行为。
+ */
+private fun uniqueKeys(items: List<ChatItem>): List<ChatItem> {
+    val seen = HashMap<String, Int>()
+    items.forEach { item ->
+        val base = item.keyBase.ifBlank { "row" }
+        val n = (seen[base] ?: 0) + 1
+        seen[base] = n
+        item.keySuffix = if (n == 1) "" else "#$n"
+    }
+    return items
 }
 
 /** 折叠时只有一行状态；展开是每一步；再点开某一步才看到那一步的思考正文 */
