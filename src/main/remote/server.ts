@@ -517,9 +517,11 @@ export class RemoteServer {
       const online = this.onlineDevices()
       const why = online.length
         ? deviceId
-          ? '这台设备现在没连着（在线：' + online.map((d) => d.name || d.id).join('、') + '）'
+          ? '这台设备现在没有可用的事件流（当前有流的：' + online.map((d) => d.name || d.id).join('、') + '）'
           : `连着 ${online.length} 台，要指定 deviceId`
-        : '现在没有手机连着（开着 App 并完成配对才会有）'
+        : // 别写成“开着 App 并完成配对才会有”：那句把我带错过一次（00:30）——他正是开着 App 且已配对。
+          // 真实前提是一条活着的事件流；**能同步不等于能被驱动**（轮询也能让界面同步）。
+          '现在没有任何手机有可用的事件流，所以递不进指令。注意：开着 App + 已配对还不够，界面能同步也不代表能被驱动；把手机上的 App 切到前台，或开着“远程浮窗”。'
       return Promise.resolve({ ok: false, error: why })
     }
     const id = `dc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
