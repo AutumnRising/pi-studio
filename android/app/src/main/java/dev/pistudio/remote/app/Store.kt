@@ -52,8 +52,17 @@ class ChatState(val paneId: String) {
         get() = _live.value
         set(value) {
             _live.value = value
+            liveAt = System.currentTimeMillis()
             if (value.speeds.decode > 0 || value.speeds.prefill > 0) lastSpeeds = value.speeds
         }
+    /**
+     * 最近一次**拿到** live 的时刻（不是界面状态，所以不进 mutableStateOf；只在主线程读写）。
+     * 要它是因为「live 里写的是什么」和「这份 live 还新不新」是两个问题：
+     * 事件流降级成轮询后，轮询按 `pane.updatedAt` 判「有没有新东西」就早退，
+     * 而「正在想 / 正在跑工具」恰恰是不改 `updatedAt` 的那部分 → 浮窗会永远贴在最后一次收到的值上
+     * （2026-12-12 18:15 他报「那一行怎么不动了」）。同「状态行不许停在已连接」那一类。
+     */
+    var liveAt = 0L
     var loading by mutableStateOf(false)
     var sending by mutableStateOf(false)
     var aborting by mutableStateOf(false)
@@ -116,6 +125,12 @@ class Store(val prefs: Prefs, val api: Api) {
          * 2026-12-11 用户报「一直是轮询模式」查到底就是这里（前台 60 秒：服务端 0 连接、App 0 日志、没崩）。
          */
         const val STALLED_MS = 60_000L
+        /**
+         * 「正在做事」而 live 超过这么久没刷新 → 我贴的是旧值，不是我此刻在做什么。
+         * 取 15 秒：轮询本身是 5 秒一轮，三轮都没拿到就一定是链路的问题，不是抖一下。
+         * 只判 streaming：空闲时本来就不会有新事件，那时候贴「空闲」不算说谎。
+         */
+        const val LIVE_STALE_MS = 15_000L
         /**
          * “有一次请求失败”到“红条说连不上电脑”之间的宽限。2026-12-12 16:25 他实测：
          * 隧道抖一下 1-2 秒就自己恢复（SSE 重连是固定 2 秒），旧写法一次失败就红、还写着「点按重试」，
@@ -420,7 +435,10 @@ class Store(val prefs: Prefs, val api: Api) {
         val lv = chat(id).live
         val running = lv.tools.lastOrNull { it.status == "running" }
         val doing = when {
-            // 工具在跑的时候先说工具：那才是“我现在在做什么”（生成中的正文常常只是工具前的铺垫）
+            // 先判新鲜度，再判内容：一个旧值配上「我在做什么」的说法比一句空话更坏（它会让我以为自己还在动）
+            lv.streaming && System.currentTimeMillis() - chat(id).liveAt > LIVE_STALE_MS ->
+                "拿不到我这边的实时状态 · 在重试"
+                // 工具在跑的时候先说工具：那才是“我现在在做什么”（生成中的正文常常只是工具前的铺垫）
             running != null -> "执行命令 · ${running.name}"
             lv.streaming -> if (lv.text.isNotBlank()) "正在生成回复…" else "正在想…"
             else -> "空闲 · 你说一句我就开始"
@@ -765,7 +783,17 @@ class Store(val prefs: Prefs, val api: Api) {
             val pane = panes.firstOrNull { it.id == paneId } ?: return@launch
             val state = chat(paneId)
             // SSE 正常、也没新东西 → 不必拉整份消息（大会话几百条，不能每 5 秒拉一次）
-            if (!full && pane.updatedAt <= state.seenUpdatedAt) return@launch
+            if (!full && pane.updatedAt <= state.seenUpdatedAt) {
+                // 但「没有新消息」≠「不需要 live」：正在想/正在跑工具不改 updatedAt，
+                // 而不在流上的时候 live 只能靠拉（它很便宜，就一个 pane 的几个字段）。
+                // 不补这一句，浮窗的状态行会停在最后一次 SSE 推过来的那一刻（2026-12-12 18:15 他看到的）。
+                if (!streamingBySse) {
+                    // 不弹提示 ≠ 不留日志：没有这一行，下次就只能靠“他看到浮窗动不动”来判这条路有没有跑（16:25 就是这个教训）。
+                    logOncePerMinute("不在流上 → live 这一轮靠整份拉（浮窗状态行还在动就是它）")
+                    runCatching { state.live = withContext(Dispatchers.IO) { api.live(paneId) } }
+                }
+                return@launch
+            }
             try {
                 val (msgs, cached) = withContext(Dispatchers.IO) { fetchMessages(paneId) }
                 state.live = withContext(Dispatchers.IO) { api.live(paneId) }

@@ -228,6 +228,7 @@ class ControlService : Service() {
                         p.x += (e.rawX - lastX).toInt()
                         p.y += (e.rawY - lastY).toInt()
                         lastX = e.rawX; lastY = e.rawY
+                        clampInsideScreen(p)
                         runCatching { wm.updateViewLayout(root, p) }
                     }
                 }
@@ -235,6 +236,24 @@ class ControlService : Service() {
             }
         }
         return false
+    }
+
+        /**
+     * 不能让它被拖出屏幕：`params.x/y` 是可以为负的，2026-12-12 18:10 我自己一条 `input swipe`
+     * 就把浮窗拖到了屏外——服务还在跑、指令还收得到，但屏幕上找不到它，和消失没区别。
+     *
+     * 下限不是 0：本机状态栏高 140px，而顶行只有 ~90px，**y=0 会把顶行整条藏到状态栏后面**——
+     * 那就抓不住了（从状态栏往下拖只会拉下通知栏），和“拖到屏外”是同一个故障。
+     * 所以 x/y 都留一条 `edge`（48dp ≈ 147px，刚好在状态栏下面）：拖到边缘也还剩一块摸得到的边。
+     */
+    private fun clampInsideScreen(p: WindowManager.LayoutParams) {
+        val v = root ?: return
+        val w = v.width
+        if (w <= 0) return // 还没布局完，拿不到宽就什么都别改
+        val m = resources.displayMetrics
+        val edge = (48 * m.density).toInt()
+        p.x = p.x.coerceIn(edge - w, m.widthPixels - edge)
+        p.y = p.y.coerceIn(edge, m.heightPixels - edge)
     }
 
     private fun takeFocusForInput() {
