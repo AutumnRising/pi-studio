@@ -3,6 +3,12 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 第 3 层（远程浮窗）。三个都是“用户主动开了才用”：默认不开、不常驻。 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 前台服务必需的那条通知（Android 13+ 是运行时权限）。它不是产品功能，不要拿它当“通知权限已拿到”的依据。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".PiApp"
@@ -14,6 +20,17 @@
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="true"
         android:supportsRtl="false">
+
+        <!-- 远程浮窗：半透明状态窗（我现在要做什么）+ 纠偏输入 + 停止。
+             只在用户打开「我的 · 远程浮窗」时存在，关掉就 stopSelf——不违反“后台保活有意不做”那条默认。 -->
+        <service
+            android:name=".app.ControlService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="remote-control overlay" />
+        </service>
 
         <activity
             android:name=".MainActivity"

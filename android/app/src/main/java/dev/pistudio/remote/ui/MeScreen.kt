@@ -41,6 +41,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.Notifications
+import dev.pistudio.remote.app.ControlService
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -57,7 +61,107 @@ fun MeScreen() {
         "settings" -> SettingsPage()
         "cache" -> CachePage()
         "diag" -> DiagPage()
+        "control" -> ControlPage()
         else -> MeHome()
+    }
+}
+
+/**
+ * 远程浮窗的开关页。三件事：能不能开（悬浮窗权限）、开着我给他看什么、代价是什么。
+ * **开关状态只读 `store.controlOn`**（服务自己写）：这里不自己记“我按过了”，否则权限没给也会显示成开着。
+ */
+@Composable
+private fun ControlPage() {
+    val store = AppLocals.store
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val overlayOk = remember(tick) { android.provider.Settings.canDrawOverlays(context) }
+    val askNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        // 前台服务能不能跑不取决于通知权限，只取决于那条通知可不可见——不能拿它当“开不了”的理由
+        ControlService.start(context)
+        if (!granted) store.toast("没给通知权限也能用，只是通知栏里看不到那条")
+    }
+    Column(Modifier.fillMaxSize()) {
+        PiTopBar(title = "远程浮窗", onBack = { store.mePage = "" })
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = Pi.PagePad),
+            verticalArrangement = Arrangement.spacedBy(Pi.Gap)
+        ) {
+            item { Spacer(Modifier.height(6.dp)) }
+            item {
+                Text(
+                    "开着的时候，我把“我现在要做什么”挂在你所有 App 的最上面，下面就是那句纠偏的输入框和一个停止。"
+                        + "你说一句是纠偏（排在我当前这一步之后，不打断）；按停止才是打断。",
+                    style = Pi.Caption
+                )
+            }
+            item { Spacer(Modifier.height(2.dp)) }
+            item {
+                Panel {
+                    ToggleRow("远程浮窗", store.controlOn) { on ->
+                        when {
+                            !on -> ControlService.stopNow(context)
+                            !overlayOk -> {
+                                store.toast("要先允许悬浮窗")
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            android.net.Uri.parse("package:" + context.packageName)
+                                        )
+                                    )
+                                }.onFailure {
+                                    store.toast("打不开系统页：去「设置 → 应用 → Pi Studio → 悬浮窗」里开")
+                                }
+                            }
+
+                            android.os.Build.VERSION.SDK_INT >= 33 &&
+                                androidx.core.content.ContextCompat.checkSelfPermission(
+                                    context, android.Manifest.permission.POST_NOTIFICATIONS
+                                ) != android.content.pm.PackageManager.PERMISSION_GRANTED ->
+                                askNotif.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+
+                            else -> ControlService.start(context)
+                        }
+                    }
+                }
+            }
+            if (!overlayOk) {
+                item {
+                    Panel {
+                        ListRow(
+                            title = "允许悬浮窗",
+                            subtitle = "只能你去系统设置里拨那一下（我能把页面打开，不能替你拨）",
+                            detail = "未允许",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            android.net.Uri.parse("package:" + context.packageName)
+                                        )
+                                    )
+                                }.onFailure { store.toast("打不开系统设置页") }
+                            }
+                        )
+                    }
+                }
+                item { Text("拨完了回这里重开一次开关就行（右边那个开关只按服务真的起了才亮）。", style = Pi.Caption) }
+            }
+            item { SectionLabel("代价（开着的时候）") }
+            item {
+                Text(
+                    "· 通知栏会一直有一条（前台服务要它），拉到设置里能看到它叫什么。\n"
+                        + "· 开着的时候我才在你用别的 App 时驱动得了这台手机（不开着它是设计：后台不保活）。\n"
+                        + "· 要先在手机上打开一个对话：浮窗说的就是那个会话。\n"
+                        + "· 关掉就什么都不留：不常驻、不后台跑、不存这个开关。",
+                    style = Pi.Caption
+                )
+            }
+            item { Spacer(Modifier.height(20.dp)) }
+        }
     }
 }
 
@@ -200,6 +304,16 @@ private fun MeHome() {
                         Icon(Icons.Filled.BugReport, null, tint = Pi.Text3, modifier = Modifier.size(19.dp))
                     },
                     onClick = { store.mePage = "diag" }
+                )
+                RowDivider()
+                ListRow(
+                    title = "远程浮窗",
+                    subtitle = "我操作你手机的时候，把「我现在要做什么」挂在最上层，可以纠偏或打断",
+                    detail = if (store.controlOn) "开着" else "关闭",
+                    leading = {
+                        Icon(Icons.Filled.Notifications, null, tint = Pi.Text3, modifier = Modifier.size(19.dp))
+                    },
+                    onClick = { store.mePage = "control" }
                 )
             }
         }

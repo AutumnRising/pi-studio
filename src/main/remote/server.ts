@@ -63,7 +63,7 @@ const MANAGE_ROUTES = new Set([
 ])
 
 /** 设备指令的白名单。加动作要同时改手机端的执行器，否则这里放进去了也只是换个错误文案。 */
-const DEVICE_CMDS = new Set<DeviceCmdAction>(['info', 'ui', 'tap', 'long', 'key', 'swipe', 'type', 'launch', 'logs', 'shell'])
+const DEVICE_CMDS = new Set<DeviceCmdAction>(['info', 'ui', 'tap', 'long', 'key', 'swipe', 'type', 'launch', 'logs', 'shell', 'shot'])
 
 /**
  * 本机控制器的令牌文件（`userData/remote/local-bridge.json`）。
@@ -996,7 +996,8 @@ export class RemoteServer {
     // 设备指令的回执。只认「这台设备发出的、而且我正在等这个 id」：
     // 不然一台能替另一台回答，或者一个迟到的旧回执把新的等待解掉。
     if (path === '/api/device-result' && req.method === 'POST') {
-      const body = await readBody(req)
+      // 这一条要放宽：它是唯一会带图的回执（`shot` 的 base64 一张就上百 KB），256KB 的默认上限会把“做成了”变成“没回话”
+      const body = await readBody(req, MAX_JSON_BODY * 8)
       const id = String(body.id ?? '')
       const pending = this.pendingCmd.get(id)
       if (!pending || pending.deviceId !== device.id) {
@@ -1008,6 +1009,8 @@ export class RemoteServer {
       this.pendingCmd.delete(id)
       const result: DeviceCmdResult = { id, ok: body.ok === true }
       if (typeof body.output === 'string') result.output = body.output.slice(0, 60_000)
+      // 图另算一份上限（与手机端 `DeviceCmd.MAX_IMG` 对得上）：不要把它当成日志去截
+      if (typeof body.image === 'string') result.image = body.image.slice(0, 1_000_000)
       if (typeof body.error === 'string') result.error = body.error.slice(0, 2_000)
       if (body.needsRoot === true) result.needsRoot = true
       pending.resolve(result)

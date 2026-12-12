@@ -391,10 +391,53 @@ class Store(val prefs: Prefs, val api: Api) {
 
     fun stop() {
         toldForeground = false
+        // 浮窗开着 = 他明确要求“这台在被远程操控”（前台服务在，进程不会被冻结）。
+        // 这里照常停循环的话，他在用别的 App 时我一条指令都发不动（他 17:00 让我“给千问点赞”撞到的就是这条）。
+        // 关掉浮窗（服务 onDestroy 写 controlOn=false）就回到省电默认。
+        if (controlOn) return
         eventJob?.cancel()
         tickerJob?.cancel()
         eventJob = null
         tickerJob = null
+    }
+
+    /**
+     * 远程浮窗在不在。由 `ControlService` 自己写（onCreate 置 true / onDestroy 置 false），
+     * 它是“这台正在被远程操控”的唯一凭据——`stop()` 读它，界面也只读它（不要再去数服务）。
+     * 不存到 Prefs：重启后不自动带回来，不要替他留一个看不见的开关。
+     */
+    var controlOn by mutableStateOf(false)
+
+    /**
+     * 浮窗要贴的两行：标题（哪个会话）+ 「我现在要做什么」。
+     * **浮窗不自己算状态**：连接那一档也只读 `isDown()`（状态行只有一个真函数那条在这里同样适用）。
+     * 文案跟会话页用同一套（“执行命令 · X” 就是 ChatScreen 里那句），不要开第二套词。
+     */
+    fun controlLines(): Pair<String, String> {
+        val id = chatPaneId ?: return "远程浮窗" to "先在手机上打开一个对话"
+        val title = panes.find { it.id == id }?.title?.ifEmpty { "未命名会话" } ?: "这个会话已经不在电脑上了"
+        if (isDown()) return title to "连不上电脑 · 会自动重连"
+        val lv = chat(id).live
+        val running = lv.tools.lastOrNull { it.status == "running" }
+        val doing = when {
+            // 工具在跑的时候先说工具：那才是“我现在在做什么”（生成中的正文常常只是工具前的铺垫）
+            running != null -> "执行命令 · ${running.name}"
+            lv.streaming -> if (lv.text.isNotBlank()) "正在生成回复…" else "正在想…"
+            else -> "空闲 · 你说一句我就开始"
+        }
+        return title to doing
+    }
+
+    /** 浮窗上的「停止」= 打断这一步（不是清空输入，也不是关掉浮窗） */
+    fun controlStopTask() {
+        val id = chatPaneId ?: return toast("没打开对话")
+        scope.launch { runCatching { api.abort(id) }.onFailure { surface(it) } }
+    }
+
+    /** 浮窗里的输入 = 纠偏：`queue=true` → `streamingBehavior:'steer'`，排在这一步之后，不打断他正在跑的活 */
+    fun controlSendNote(text: String) {
+        val id = chatPaneId ?: return toast("没打开对话")
+        send(id, text, emptyList(), queue = true, interrupt = false)
     }
 
     /**

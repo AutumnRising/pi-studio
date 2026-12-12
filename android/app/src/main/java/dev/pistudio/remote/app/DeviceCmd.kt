@@ -3,8 +3,12 @@ package dev.pistudio.remote.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.json.JSONArray
@@ -26,7 +30,14 @@ import org.json.JSONObject
 object DeviceCmd {
 
     private const val TMP_XML = "/sdcard/uidump.xml"
+    private const val TMP_PNG = "/data/local/tmp/pi-shot.png"
     private const val MAX_OUT = 40_000
+    /**
+     * 图另有一个上限：它不是日志，不需要被 `MAX_OUT` 截断（截了一半的 base64 只能解坏）。
+     * 900K 是特意留在桌面端那道上限（`/api/device-result` 读 `MAX_JSON_BODY * 8`，只收 1,000,000 字的 image）下面的：
+     * 图太大要在手机上就说完，不要把“做成了”变成回执被拒。
+     */
+    private const val MAX_IMG = 900_000
 
     /** root 探测的结果留一小会儿：逐条指令都跑一次 `su -c id` 太浪费，但也不能永久缓存（他会中途授权/撤销） */
     private var rootOk = false
@@ -63,6 +74,7 @@ object DeviceCmd {
             "type" -> type(context, args.optString("text"))
             "launch" -> launch(args.optString("pkg"))
             "logs" -> logs(args)
+            "shot" -> shot(args)
             "shell" -> {
                 val cmd = args.optString("cmd").trim()
                 if (cmd.isEmpty()) reply(false, null, "shell 要带 cmd", false)
@@ -331,6 +343,48 @@ object DeviceCmd {
 
     /** 单引号包住，里面的单号换成 '\'' 的老写法；`su -c` 的那端 shell 能正确还原 */
     private fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
+    /**
+     * 截图：`screencap` → 整数缩放 → JPEG → base64 放在 `image` 字段里带回去。
+     *
+     * 为什么在手机上压：全屏 PNG 实测 1.4 MB，base64 回电脑要 47 次分段（`shell` 一次最多带 4 万字）；
+     * 缩一半 + q60 是一张几十 KB 的图，一次带回。`inSampleSize` 是系统级的廉价缩放，不自己画 Bitmap。
+     * 为什么非要图：浮窗挂在别人的窗口上，`uiautomator dump` 只给活动窗口——**没有像素就没法核对一个浮窗长什么样**。
+     * 默认 1/2 + q60：读得清界面文字，又不是原图（原图在这里没有用途，只会把隧道堵死）。
+     */
+    private fun shot(args: JSONObject): JSONObject {
+        val scale = args.optInt("scale", 2).coerceIn(1, 4)
+        val quality = args.optInt("quality", 60).coerceIn(30, 95)
+        val r = sh("screencap -p $TMP_PNG", 15_000)
+        if (r.code != 0) return reply(false, r.out.take(300), "截屏没执行：${r.out.take(200)}", false)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(TMP_PNG, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return reply(false, null, "截出来的图读不出来", false)
+        }
+        val bmp = BitmapFactory.decodeFile(TMP_PNG, BitmapFactory.Options().apply { inSampleSize = scale })
+            ?: return reply(false, null, "缩放到 1/$scale 时解不出图", false)
+        val bytes = ByteArrayOutputStream().use { bo ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, quality, bo)
+            bo.toByteArray()
+        }
+        val w = bmp.width
+        val h = bmp.height
+        bmp.recycle()
+        runCatching { sh("rm -f $TMP_PNG", 3_000) }   // 不留在手机上：下一次会整体重写，但没必要常驻 1.4 MB
+        if (bytes.isEmpty()) return reply(false, null, "压缩后是空的（换 scale/quality 再试）", false)
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        if (b64.length > MAX_IMG) {
+            return reply(false, "base64 ${b64.length}", "图还是太大（${bytes.size / 1024}KB）：scale 调大或 quality 调低", false)
+        }
+        AppLog.note("截图 ${w}x$h · JPEG ${bytes.size / 1024}KB（scale=1/$scale q=$quality）")
+        return reply(
+            true,
+            "${bounds.outWidth}x${bounds.outHeight} → ${w}x$h · JPEG ${bytes.size / 1024}KB",
+            null,
+            false
+        ).put("image", b64)
+    }
 
     private fun reply(ok: Boolean, output: String?, error: String?, needsRoot: Boolean): JSONObject {
         val o = JSONObject().put("ok", ok)

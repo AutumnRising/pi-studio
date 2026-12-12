@@ -716,6 +716,8 @@ export type DeviceCmdAction =
   | 'launch'
   /** logcat 尾巴（要 root；这就是第 1 层「自己上报」替代不了它的地方：它能看别的进程） */
   | 'logs'
+  /** 截图（手机自己缩+压成 JPEG，图放在回执的 `image` 里）：浮窗、别人的 App 都不在活动窗口的控件树里，没像素就没法核对 */
+  | 'shot'
   /** 一条 root shell。**只有本机控制器能发**（等于把这台手机的 root 交给电脑上的工具） */
   | 'shell'
 
@@ -748,6 +750,8 @@ export interface DeviceCmdResult {
   output?: string
   error?: string
   needsRoot?: boolean
+  /** `shot` 的图：base64（不带 `data:` 前缀）的 JPEG。单独一个字段是因为 `output` 有 6 万字的上限，而截了一半的 base64 只能解坏 */
+  image?: string
 }
 
 /** 本机控制器（`/api/local/*`）列的设备：只列**现在真的连着**的 */
