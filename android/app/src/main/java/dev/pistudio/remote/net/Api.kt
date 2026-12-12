@@ -181,8 +181,21 @@ class Api(val prefs: Prefs) {
     }
 
     /** 网络切换后池里的连接基本是半开的，重试前先丢掉，否则每个请求都要先等满超时 */
+    /**
+     * 关连接必须离主线程。2026-12-12 20:58 实测：**点「我的」页顶部状态行（小绿点）必崩**——
+     * `retrySync()` 从点击（主线程）里调到这里，`evictAll()` 去 `close()` 一个活着的 TLS socket，
+     * Conscrypt 在 `drainOutgoingQueue → writeInternal` 上撞了 StrictMode → `NetworkOnMainThreadException`。
+     * 它只在**真的关得到一条连接**时才报，所以这个入口从写下那天起就是坏的，而它平时“看起来能用”。
+     * 不改成 suspend：那要动三个调用点（其中两个在生命周期回调里），反而把顺序（先拆流、后清池）改风险了；
+     * 放在一个常驻后台线程里执行，语义不变、也不会再有人忘了开协程。
+     */
+    private val closeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "pi-close").apply { isDaemon = true }
+    }
+
     fun evictConnections() {
-        baseClient.connectionPool.evictAll()
+        val pool = baseClient.connectionPool
+        closeExecutor.execute { runCatching { pool.evictAll() } }
     }
 
     private fun sslContext(): SSLContext {

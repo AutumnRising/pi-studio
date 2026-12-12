@@ -146,7 +146,15 @@ object Diagnostics {
     private fun rootLogcat(state: JSONObject): String? {
         if (state.optString("state") != "granted") return null
         val pid = android.os.Process.myPid()
-        val cmds = listOf("logcat -d -t 150 --pid=$pid 2>&1", "logcat -d -t 120 2>&1")
+        // **crash 缓冲排第一，而且不能按 pid 筛**：2026-12-12 20:58 他“点小绿点就退”，报告里却没有任何堆栈——
+        // 两个原因叠在一起：① 只读了主缓冲（`-b crash` 没取）；② `--pid=` 取的是**当前进程**，
+        // 而崩溃属于**已经死了的上一个进程**，所以就算取了 crash 缓冲也永远筛不到。
+        // 堆栈恰恰是最想要的时候拿不到——同 16:25 那条：“能自证的通道”要在出事之前就好。
+        val cmds = listOf(
+            "logcat -b crash -d -t 120 2>&1",
+            "logcat -d -t 150 --pid=$pid 2>&1",
+            "logcat -d -t 120 2>&1"
+        )
         for (c in cmds) {
             val r = runSu(c, 6000) ?: continue
             val lines = r.lines().filter { it.isNotBlank() }.takeLast(100)
